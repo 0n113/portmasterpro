@@ -23,6 +23,13 @@ pub mod websocket;
 // The notification module manages system notifications from portmaster.
 mod notifications;
 
+#[cfg(target_os = "linux")]
+mod system_pause;
+
+pub(crate) fn requires_pause_approval() -> bool {
+    cfg!(target_os = "linux") && option_env!("LUKISAOS") == Some("1")
+}
+
 use crate::portapi::{
     client::PortAPI,
 };
@@ -226,6 +233,24 @@ impl<R: Runtime> PortmasterInterface<R> {
     }
 
     pub fn set_pause(&self, duration_seconds: u64, spn_only: bool) {
+        #[cfg(target_os = "linux")]
+        if requires_pause_approval() {
+            use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+            let app = self.app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if spn_only || !system_pause::request(duration_seconds) {
+                    app.dialog()
+                        .message("The request was declined, canceled or failed. Check the firewall status before trying again.")
+                        .title("Pause not confirmed")
+                        .kind(MessageDialogKind::Warning)
+                        .show(|_| {});
+                }
+            });
+            // Never fall back to HTTP, even if authorization was canceled.
+            return;
+        }
+
         tauri::async_runtime::spawn(async move {
             let client = reqwest::Client::new();
             match client

@@ -57,6 +57,14 @@
           },
           "configurations": {
             "development": {},
+            "lukisaos": {
+              "fileReplacements": [
+                {
+                  "replace": "src/environments/environment.ts",
+                  "with": "src/environments/environment.lukisaos.ts"
+                }
+              ]
+            },
             "production": {
               "fileReplacements": [
                 {

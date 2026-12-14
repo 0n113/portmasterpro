@@ -217,9 +217,15 @@
         <hr/>
       </div>
 
-      <app-menu-item (click)="pause($event, 60*5)">Pause for 5 minutes</app-menu-item>
-      <app-menu-item (click)="pause($event, 60*15)">Pause for 15 minutes</app-menu-item>
-      <app-menu-item (click)="pause($event, 60*60)">Pause for 1 hour</app-menu-item>
+      <div *ngIf="useNativePause; else pauseActions" class="w-64 p-4 text-xs whitespace-normal">
+        To pause the firewall, open the Portmaster menu in the system tray.
+        Each pause requires administrator approval.
+      </div>
+      <ng-template #pauseActions>
+        <app-menu-item (click)="pause($event, 60*5)">Pause for 5 minutes</app-menu-item>
+        <app-menu-item (click)="pause($event, 60*15)">Pause for 15 minutes</app-menu-item>
+        <app-menu-item (click)="pause($event, 60*60)">Pause for 1 hour</app-menu-item>
+      </ng-template>
       <hr/>
       <app-menu-item (click)="resume($event)" [disabled]="!isPaused">Resume now</app-menu-item>
   </app-menu>

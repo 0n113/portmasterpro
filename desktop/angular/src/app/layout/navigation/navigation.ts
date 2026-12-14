@@ -1,3 +1,4 @@
+import { environment } from 'src/environments/environment';
 import { INTEGRATION_SERVICE } from 'src/app/integration';
 import { ConnectedPosition } from '@angular/cdk/overlay';
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, OnInit, Output, inject } from '@angular/core';
@@ -37,6 +38,7 @@ export class NavigationComponent implements OnInit {
   /** The color to use for the notifcation-available hint (dot) */
   notificationColor = 'text-green-300';
 
+  readonly useNativePause = 'useNativePause' in environment && environment.useNativePause === true;
   pauseState: ControlPauseStateData | null = null;
   get isPaused(): boolean { return this.pauseState?.Interception===true; }
   get pauseInfo(): string {
@@ -112,6 +114,7 @@ export class NavigationComponent implements OnInit {
 
     this.statusService.status$.subscribe(status => {
       this.pauseState = GetModuleState(status, 'Control', 'control:paused')?.Data || null;
+      this.cdr.markForCheck();
     });
 
     this.configService.watch<StringSetting>('filter/defaultAction')
@@ -259,6 +262,9 @@ export class NavigationComponent implements OnInit {
     // expanding the accordion body.
     event.preventDefault();
     event.stopPropagation();
+
+    // Only the native menu can request fresh administrator approval.
+    if (this.useNativePause) return;
 
     this.portapi.pause(duration)
       .subscribe(this.actionIndicator.httpObserver(

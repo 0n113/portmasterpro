@@ -203,7 +203,12 @@ fn build_tray_menu(
     let pause_pm_15min_item = MenuItemBuilder::with_id(PAUSE_PM_15_KEY, "Pause for 15 minutes").build(app)?;
     let pause_pm_1hour_item = MenuItemBuilder::with_id(PAUSE_PM_60_KEY, "Pause for 1 hour").build(app)?;
 
-    let pause_menu = SubmenuBuilder::new(app, "Pause")
+    let pause_label = if crate::portmaster::requires_pause_approval() {
+        "Pause (administrator approval required)"
+    } else {
+        "Pause"
+    };
+    let pause_menu = SubmenuBuilder::new(app, pause_label)
         .items(&[
             &pause_pm_5min_item,
             &pause_pm_15min_item,
