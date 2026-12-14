@@ -53,7 +53,7 @@ func (c *Control) beginLocalPause(duration time.Duration, valid func() bool) err
 	if err != nil {
 		return err
 	}
-	deadline, err := c.allowLocalTraffic(now + int64(duration), valid)
+	deadline, err := c.allowLocalTraffic(now+int64(duration), valid)
 	if err != nil {
 		return err
 	}
@@ -80,6 +80,12 @@ func (c *Control) allowLocalTraffic(until int64, valid func() bool) (time.Time, 
 	}
 	verdictLock.Lock()
 	defer verdictLock.Unlock()
+	if !valid() {
+		return time.Time{}, errPauseBus
+	}
+	if c.instance.IsShuttingDown() {
+		return time.Time{}, errors.New("system is shutting down")
+	}
 	if err := c.instance.ResetLocalFilterState(true); err != nil {
 		return time.Time{}, err
 	}

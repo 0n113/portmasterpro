@@ -69,14 +69,18 @@ func (c *Control) pauseWithApproval(duration time.Duration, valid func() bool) (
 }
 
 func (c *Control) resume() error {
-	_, err := c.doResume(nil)
+	return c.resumeWithApproval(nil)
+}
+
+func (c *Control) resumeWithApproval(valid func() bool) error {
+	_, err := c.doResume(nil, valid)
 	return err
 }
 
 // doResume resumes normal operation. If called from a resume worker (wc is
 // set), it does nothing and reports superseded if that worker was stopped
 // (e.g. replaced by a new pause request) while waiting for the lock.
-func (c *Control) doResume(wc *mgr.WorkerCtx) (superseded bool, retErr error) {
+func (c *Control) doResume(wc *mgr.WorkerCtx, valid func() bool) (superseded bool, retErr error) {
 	if c.instance.IsShuttingDown() {
 		if localPause {
 			return false, errors.New("system is shutting down")
@@ -88,11 +92,14 @@ func (c *Control) doResume(wc *mgr.WorkerCtx) (superseded bool, retErr error) {
 	c.locker.Lock()
 	defer c.locker.Unlock()
 
-	if localPause && c.instance.IsShuttingDown() {
-		return false, errors.New("system is shutting down")
-	}
 	if wc != nil && wc.IsDone() {
 		return true, nil
+	}
+	if valid != nil && !valid() {
+		return false, errors.New("authorization expired before resuming")
+	}
+	if localPause && c.instance.IsShuttingDown() {
+		return false, errors.New("system is shutting down")
 	}
 
 	defer func() {
@@ -172,7 +179,7 @@ func (c *Control) startResumeWorkerAt(deadline time.Time) {
 
 		// Time to resume
 		wc.Info("Resuming...")
-		superseded, err := c.doResume(wc)
+		superseded, err := c.doResume(wc, nil)
 		if superseded {
 			wc.Info("Resume canceled, pause was changed meanwhile.")
 			return nil

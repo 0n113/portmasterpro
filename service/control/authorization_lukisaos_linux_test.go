@@ -260,7 +260,7 @@ func TestLukisaOSPauseCancellation(t *testing.T) {
 			if e.Disable(testSender, msg) == nil {
 				t.Fatal("Ausschalten trotz offener Rückfrage")
 			}
-			e.resume = func() error { t.Error("gleichzeitiges Fortsetzen"); return nil }
+			e.resume = func(func() bool) error { t.Error("gleichzeitiges Fortsetzen"); return nil }
 			if e.Resume(testSender, msg) == nil {
 				t.Fatal("Fortsetzen trotz offener Rückfrage")
 			}
@@ -351,7 +351,7 @@ func TestLukisaOSDisableAndResumeFreshAuthorization(t *testing.T) {
 					e.disable = func(_ func() bool) error { return apply() }
 				} else {
 					invoke = e.Resume
-					e.resume = apply
+					e.resume = func(_ func() bool) error { return apply() }
 				}
 				msg := pauseMessage(300)
 				if invoke(testSender, msg) == nil || count != 0 {
@@ -363,5 +363,56 @@ func TestLukisaOSDisableAndResumeFreshAuthorization(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+//nolint:paralleltest // Die Filterfreigabe gilt für den ganzen Dienst.
+func TestLukisaOSOwnerLostBeforeStateChange(t *testing.T) {
+	for _, action := range []string{"pause", "disable", "resume"} {
+		t.Run(action, func(t *testing.T) {
+			c := newTestControlWithInstance(t)
+			defer c.mgr.Cancel()
+			defer func() { _ = c.resume() }()
+			instance := &testFilterState{}
+			c.instance = instance
+			if action == "resume" {
+				if err := c.disableForTest(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			previous := c.pauseInfo
+			before := len(instance.changes)
+			generation := LocalFilterGeneration()
+			e := testPauseEndpoint(t)
+			e.apply = c.pauseWithApproval
+			e.disable = c.disableWithApproval
+			e.resume = c.resumeWithApproval
+			calls := 0
+			e.bus = func(context.Context, string, dbus.Flags, ...any) *dbus.Call {
+				calls++
+				// Der Eigentümer verschwindet nach der zweiten Anfrage.
+				return &dbus.Call{Body: []any{calls <= 2}}
+			}
+			e.policy = func(_ context.Context, _ string, _ dbus.Flags, args ...any) *dbus.Call {
+				dialog := args[3] == uint32(1)
+				return testDecision(dialog, !dialog, nil)
+			}
+			msg := pauseMessage(300)
+			var result *dbus.Error
+			switch action {
+			case "pause":
+				result = e.Pause(testSender, msg, 300)
+			case "disable":
+				msg.Body = nil
+				result = e.Disable(testSender, msg)
+			case "resume":
+				msg.Body = nil
+				result = e.Resume(testSender, msg)
+			}
+			if result == nil || len(instance.changes) != before ||
+				LocalFilterGeneration() != generation || c.pauseInfo != previous {
+				t.Fatal("Auftrag ohne Businhaber hat den Filterzustand oder die Verbindungen verändert")
+			}
+		})
 	}
 }

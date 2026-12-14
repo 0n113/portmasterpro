@@ -95,7 +95,7 @@ func (c *Control) servePause(parent context.Context) error {
 		policy:  conn.Object("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority").CallWithContext,
 		apply:   c.pauseWithApproval,
 		disable: c.disableWithApproval,
-		resume:  c.resume,
+		resume:  c.resumeWithApproval,
 	}
 	if err := conn.ExportMethodTable(map[string]any{"Pause": e.Pause, "Disable": e.Disable, "Resume": e.Resume}, pausePath, pauseName); err != nil {
 		return errPauseBus
@@ -135,7 +135,7 @@ type pauseEndpoint struct {
 	bus, policy pauseCall
 	apply       func(time.Duration, func() bool) error
 	disable     func(func() bool) error
-	resume      func() error
+	resume      func(func() bool) error
 }
 
 type pauseSubject struct {
@@ -209,7 +209,7 @@ func (e *pauseEndpoint) Resume(sender dbus.Sender, msg dbus.Message) *dbus.Error
 	if e.resume == nil || len(msg.Body) != 0 {
 		return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", nil)
 	}
-	return e.request(sender, msg, resumeAction, func(_ func() bool) error { return e.resume() })
+	return e.request(sender, msg, resumeAction, e.resume)
 }
 
 func (e *pauseEndpoint) request(sender dbus.Sender, msg dbus.Message, action string, apply func(func() bool) error) *dbus.Error {
