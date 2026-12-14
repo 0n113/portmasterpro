@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, Input, OnInit, inject } from "@angular/core";
 import { SecurityLevel } from "@safing/portmaster-api";
-import { StatusService, ModuleStateType, GetModuleState, ControlPauseStateData } from "src/app/services";
+import { StatusService, ModuleStateType, GetModuleState, ControlPauseStateData, nativePauseLabel } from "src/app/services";
 import { fadeInAnimation, fadeOutAnimation } from "../animations";
 
 interface SecurityOption {
@@ -66,7 +66,10 @@ export class SecurityLockComponent implements OnInit {
         const pausedState = GetModuleState(status, 'Control', 'control:paused');
         if (pausedState?.Data) {
           const pauseData = pausedState.Data as ControlPauseStateData;
-          if (pauseData.Interception === true) {
+          const label = nativePauseLabel(pauseData);
+          if (label) {
+            this.lockLevel = { level: SecurityLevel.Extreme, class: 'text-red-300', displayText: label };
+          } else if (pauseData.Interception === true) {
             this.lockLevel.displayText = 'Insecure: PAUSED';
           }
         }

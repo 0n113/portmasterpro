@@ -5,6 +5,7 @@ import { PortapiService, RetryableOpts } from '@safing/portmaster-api';
 import { BehaviorSubject, Observable, combineLatest, defer, throwError } from 'rxjs';
 import { map, share, toArray } from 'rxjs/operators';
 import { environment } from 'src/environments/environment';
+import { nativeFirewallControl } from './status.types';
 import { ActionIndicatorService } from '../shared/action-indicator';
 import { Action, ActionHandler, NetqueryAction, Notification, NotificationState, NotificationType, OpenPageAction, OpenProfileAction, OpenSettingAction, OpenURLAction, PageIDs, WebhookAction } from './notifications.types';
 import { VirtualNotification } from './virtual-notification';
@@ -83,6 +84,10 @@ export class NotificationsService {
         })
       },
       "call-webhook": (a: WebhookAction) => {
+        // Auch ältere Benachrichtigungen dürfen die Firewall nicht per HTTP steuern.
+        if (nativeFirewallControl && a.Payload.URL.startsWith('control/')) {
+          return Promise.reject('Nutze das Portmaster-Menü in der Kontrollleiste.');
+        }
         let method = a.Payload.Method;
         if (method === '') {
           if (a.Payload.Payload !== undefined && a.Payload.Payload !== null) {

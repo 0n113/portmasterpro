@@ -56,6 +56,7 @@ const PM_TRAY_MENU_ID: &str = "pm_tray_menu";
 const PAUSE_PM_5_KEY: &str = "pause_pm_5";
 const PAUSE_PM_15_KEY: &str = "pause_pm_15";
 const PAUSE_PM_60_KEY: &str = "pause_pm_60";
+const DISABLE_KEY: &str = "disable_firewall";
 const RESUME_KEY: &str = "resume_all";
 const PAUSE_INFO_KEY: &str = "pause_info";
 const PAUSE_INFO_TIME_KEY: &str = "pause_info_time";
@@ -143,7 +144,13 @@ fn build_tray_menu(
     let shutdown_btn = MenuItemBuilder::with_id(SHUTDOWN_KEY, "Shut Down Portmaster").build(app)?;
 
     // Global status
-    let global_status_text = if pause_info.interception {
+    let native = crate::portmaster::requires_pause_approval();
+    let disabled = native && pause_info.interception && pause_info.disabled;
+    let global_status_text = if disabled {
+        "Firewall aus".to_owned()
+    } else if native && pause_info.interception {
+        "Firewall pausiert".to_owned()
+    } else if pause_info.interception {
         format!("Status: {} (PAUSED)", status)
     } else {
         format!("Status: {}", status)
@@ -156,6 +163,8 @@ fn build_tray_menu(
     // Pause items
     let (pause_status_item, pause_status_time_item, resume_item) = if pause_info.interception || pause_info.spn {
         let status_text = match (pause_info.interception, pause_info.spn) {
+            (true, _) if disabled => "Bis zum Einschalten oder Neustart des Dienstes",
+            (true, _) if native => "Kein Firewall-Schutz während der Pause",
             (true, true) => "Portmaster and SPN are paused",
             (true, false) => "Portmaster is paused", 
             (false, true) => "SPN is paused",
@@ -163,11 +172,14 @@ fn build_tray_menu(
         };
         let status_item = MenuItemBuilder::with_id(PAUSE_INFO_KEY, status_text).enabled(false).build(app).ok();
         
-        let time_item = if let Ok(resume_time) = DateTime::parse_from_rfc3339(&pause_info.till_time) {
+        let time_item = if disabled {
+            None
+        } else if let Ok(resume_time) = DateTime::parse_from_rfc3339(&pause_info.till_time) {
             let resume_time_local = resume_time.with_timezone(&Local);            
             if resume_time_local > Local::now() {
                 let formatted_time = resume_time_local.format("%H:%M:%S").to_string();
-                MenuItemBuilder::with_id(PAUSE_INFO_TIME_KEY, format!("Auto-resume at {}", formatted_time)).enabled(false).build(app).ok()
+                let label = if native { "Automatisch aktiv ab" } else { "Auto-resume at" };
+                MenuItemBuilder::with_id(PAUSE_INFO_TIME_KEY, format!("{label} {formatted_time}")).enabled(false).build(app).ok()
             } else {
                 None
             }
@@ -175,7 +187,8 @@ fn build_tray_menu(
             None
         };
         
-        let resume_item = MenuItemBuilder::with_id(RESUME_KEY, "Resume now").build(app).ok();
+        let label = if native { "Firewall einschalten (Adminbestätigung)" } else { "Resume now" };
+        let resume_item = MenuItemBuilder::with_id(RESUME_KEY, label).build(app).ok();
         (status_item, time_item, resume_item)
     } else {
         (None, None, None)
@@ -199,14 +212,18 @@ fn build_tray_menu(
 
 
     // Setup Pause/Resume menu items
-    let pause_pm_5min_item = MenuItemBuilder::with_id(PAUSE_PM_5_KEY, "Pause for 5 minutes").build(app)?;
-    let pause_pm_15min_item = MenuItemBuilder::with_id(PAUSE_PM_15_KEY, "Pause for 15 minutes").build(app)?;
-    let pause_pm_1hour_item = MenuItemBuilder::with_id(PAUSE_PM_60_KEY, "Pause for 1 hour").build(app)?;
-
-    let pause_label = if crate::portmaster::requires_pause_approval() {
-        "Pause (administrator approval required)"
+    let (pause_label, minutes_5, minutes_15, hour) = if native {
+        ("Firewall pausieren (Adminbestätigung)", "5 Minuten", "15 Minuten", "1 Stunde")
     } else {
-        "Pause"
+        ("Pause", "Pause for 5 minutes", "Pause for 15 minutes", "Pause for 1 hour")
+    };
+    let pause_pm_5min_item = MenuItemBuilder::with_id(PAUSE_PM_5_KEY, minutes_5).build(app)?;
+    let pause_pm_15min_item = MenuItemBuilder::with_id(PAUSE_PM_15_KEY, minutes_15).build(app)?;
+    let pause_pm_1hour_item = MenuItemBuilder::with_id(PAUSE_PM_60_KEY, hour).build(app)?;
+    let disable_item = if native && !disabled {
+        Some(MenuItemBuilder::with_id(DISABLE_KEY, "Firewall ausschalten (Adminbestätigung)").build(app)?)
+    } else {
+        None
     };
     let pause_menu = SubmenuBuilder::new(app, pause_label)
         .items(&[
@@ -242,7 +259,12 @@ fn build_tray_menu(
     if let Some(ref resume_item) = resume_item {
         items.push(resume_item);
     }
-    items.push(&pause_menu);
+    if !disabled {
+        items.push(&pause_menu);
+    }
+    if let Some(ref disable_item) = disable_item {
+        items.push(disable_item);
+    }
     items.push(&s);
 
     items.push(&theme_menu);
@@ -318,6 +340,8 @@ pub fn setup_tray_menu(
             PAUSE_PM_5_KEY => app.portmaster().set_pause(60*5, false),
             PAUSE_PM_15_KEY => app.portmaster().set_pause(60*15, false),
             PAUSE_PM_60_KEY => app.portmaster().set_pause(60*60, false),
+            #[cfg(target_os = "linux")]
+            DISABLE_KEY => app.portmaster().set_disable(),
             RESUME_KEY => app.portmaster().set_resume(),
 
             other => {
@@ -373,7 +397,11 @@ pub fn update_icon(icon: AppIcon, system_status: SystemStatus) {
         }
     }
 
-    update_icon_color(&icon, icon_color);
+    if crate::portmaster::requires_pause_approval() && pause_info.interception {
+        update_icon_color(&icon, IconColor::Red);
+    } else {
+        update_icon_color(&icon, icon_color);
+    }
 }
 
 pub async fn tray_handler(cli: PortAPI, app: tauri::AppHandle) {

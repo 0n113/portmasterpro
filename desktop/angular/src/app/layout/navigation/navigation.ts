@@ -1,11 +1,10 @@
-import { environment } from 'src/environments/environment';
 import { INTEGRATION_SERVICE } from 'src/app/integration';
 import { ConnectedPosition } from '@angular/cdk/overlay';
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, OnInit, Output, inject } from '@angular/core';
 import { ConfigService, DebugAPI, PortapiService, StringSetting } from '@safing/portmaster-api';
 import { tap } from 'rxjs/operators';
 import { AppComponent } from 'src/app/app.component';
-import { NotificationType, NotificationsService, StatusService, VersionStatus, GetModuleState, ControlPauseStateData } from 'src/app/services';
+import { NotificationType, NotificationsService, StatusService, VersionStatus, GetModuleState, ControlPauseStateData, nativeFirewallControl, nativePauseLabel } from 'src/app/services';
 import { ActionIndicatorService } from 'src/app/shared/action-indicator';
 import { fadeInAnimation, fadeOutAnimation } from 'src/app/shared/animations';
 import { ExitService } from 'src/app/shared/exit-screen';
@@ -38,20 +37,23 @@ export class NavigationComponent implements OnInit {
   /** The color to use for the notifcation-available hint (dot) */
   notificationColor = 'text-green-300';
 
-  readonly useNativePause = 'useNativePause' in environment && environment.useNativePause === true;
+  readonly useNativePause = nativeFirewallControl;
   pauseState: ControlPauseStateData | null = null;
   get isPaused(): boolean { return this.pauseState?.Interception===true; }
   get pauseInfo(): string {
+    if (this.useNativePause) return nativePauseLabel(this.pauseState);
     if (this.pauseState?.Interception===true)
       return 'Portmaster is paused';
     return '';
   }
   get pauseInfoTillTime(): string {
     if (this.isPaused && this.pauseState?.TillTime) {
+      if (this.useNativePause && this.pauseState.Disabled === true) return '';
       const date = new Date(this.pauseState.TillTime);
       if (isNaN(date.getTime()) || date.getTime() < Date.now())
         return '';    
-      return `Auto-resume at ${date.toLocaleTimeString(undefined, { hour12: false })}`;
+      const time = date.toLocaleTimeString(undefined, { hour12: false });
+      return this.useNativePause ? `Automatisch aktiv ab ${time}` : `Auto-resume at ${time}`;
     }
     return '';
   }
@@ -277,6 +279,8 @@ export class NavigationComponent implements OnInit {
     // expanding the accordion body.
     event.preventDefault();
     event.stopPropagation();
+
+    if (this.useNativePause) return;
 
     let msg = 'Resuming ...';
     if (this.pauseState?.Interception===true)

@@ -38,6 +38,9 @@
     </div>
   </div>
 
+  <span *ngIf="useNativePause && isPaused && sideDashStatus === 'collapsed'"
+    role="status" class="w-16 text-center text-xs text-red-300">{{ pauseInfo }}</span>
+
   <div class="flex justify-center">
     <sfng-tipup key="intro"></sfng-tipup>
   </div>
@@ -218,16 +221,17 @@
       </div>
 
       <div *ngIf="useNativePause; else pauseActions" class="w-64 p-4 text-xs whitespace-normal">
-        To pause the firewall, open the Portmaster menu in the system tray.
-        Each pause requires administrator approval.
+        Öffne das Portmaster-Menü in der Kontrollleiste. Pausieren, Ausschalten und
+        Einschalten erfordern jeweils eine Adminbestätigung.
+        Die Firewall bleibt nach dem Ausschalten bis zum Einschalten oder Neustart des Dienstes aus.
       </div>
       <ng-template #pauseActions>
         <app-menu-item (click)="pause($event, 60*5)">Pause for 5 minutes</app-menu-item>
         <app-menu-item (click)="pause($event, 60*15)">Pause for 15 minutes</app-menu-item>
         <app-menu-item (click)="pause($event, 60*60)">Pause for 1 hour</app-menu-item>
+        <hr/>
+        <app-menu-item (click)="resume($event)" [disabled]="!isPaused">Resume now</app-menu-item>
       </ng-template>
-      <hr/>
-      <app-menu-item (click)="resume($event)" [disabled]="!isPaused">Resume now</app-menu-item>
   </app-menu>
 
   <!-- Power Menu -->

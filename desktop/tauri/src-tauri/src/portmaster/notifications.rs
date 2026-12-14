@@ -52,9 +52,20 @@ pub async fn notification_handler(cli: PortAPI) {
 pub async fn show_notification(cli: &PortAPI, key: String, n: Notification) {
     let mut notif = notify_rust::Notification::new();
     notif.body(&n.message);
-    notif.timeout(notify_rust::Timeout::Never); // TODO(ppacher): use n.expires to calculate the timeout.
     notif.summary(&n.title);
     notif.icon("portmaster");
+
+    if crate::portmaster::requires_pause_approval() && n.event_id == "control:paused" {
+        // Nur ein Hinweis. Der aktuelle Zustand und alle Aktionen bleiben im Menü.
+        notif.timeout(notify_rust::Timeout::Milliseconds(6000));
+        async_runtime::spawn_blocking(move || {
+            if notif.show().is_err() {
+                error!("Firewall-Hinweis konnte nicht angezeigt werden");
+            }
+        });
+        return;
+    }
+    notif.timeout(notify_rust::Timeout::Never); // TODO(ppacher): use n.expires to calculate the timeout.
 
     for action in n.actions {
         if !action.visibility.is_empty() {
