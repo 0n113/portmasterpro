@@ -39,12 +39,37 @@ func fakeGuardTools(t *testing.T) func() string {
 	t.Setenv("TEST_CORE", "")
 	t.Setenv("TEST_BROKEN", "")
 	t.Setenv("TEST_DUPLICATE", "")
+	t.Setenv("TEST_COLD", "")
 	const script = `#!/bin/sh
 echo "${0##*/} $*" >>"$TEST_LOG"
 fallback="$TEST_LOG.${0##*/}.$4"
 deleted="$TEST_LOG.deleted.${0##*/}.$2.$4.${6:-}"
 if [ -n "$TEST_REJECT" ]; then
   case "${0##*/} $*" in *"$TEST_REJECT"*) echo "TEST No such file or directory" >&2; exit 2 ;; esac
+fi
+if [ -n "$TEST_COLD" ]; then
+  # iptables-nft liefert bei fehlendem Sprungziel für -C den Status 2.
+  missing=yes
+  case " $* " in
+    *" PORTMASTER-BOOT-FALLBACK "*) missing= ;;
+    *" PORTMASTER-BOOT-"*) [ "$TEST_COLD" = empty ] || missing= ;;
+    *" PORTMASTER-"*) ;;
+    *) missing= ;;
+  esac
+  if [ -n "$missing" ]; then
+    case "$3" in
+      -S) exit 1 ;;
+      -C) echo "TEST Chain does not exist" >&2; exit 2 ;;
+      -N) exit 0 ;;
+      -D|-F|-X) exit 1 ;;
+    esac
+  fi
+  if [ "$3" = -S ] && [ "$4" = --wait ]; then
+    if [ "$TEST_COLD" = denied ]; then echo "TEST Permission denied" >&2; exit 1; fi
+    echo "-P OUTPUT ACCEPT"
+    [ "$TEST_COLD" != inconsistent ] || echo "-N PORTMASTER-INGEST-OUTPUT"
+    exit 0
+  fi
 fi
 case "$*" in
   *"-C PORTMASTER-BOOT-"*"--ctstate ESTABLISHED,RELATED "*)
@@ -211,6 +236,51 @@ func TestLukisaOSRecover(t *testing.T) {
 	log := calls()
 	if !strings.Contains(log, "-D OUTPUT -j PORTMASTER-BOOT-OUT") || !strings.Contains(log, "-F PORTMASTER-INGEST-") || strings.Contains(log, "-I ") {
 		t.Fatalf("explicit recovery left rules behind:\n%s", log)
+	}
+}
+
+func TestLukisaOSColdRecovery(t *testing.T) {
+	calls := fakeGuardTools(t)
+	t.Setenv("TEST_PRESENT", "yes")
+	for range 2 {
+		if err := ActivateBootGuard(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := calls()
+	t.Setenv("TEST_COLD", "guard")
+	if err := DeactivateNfqueueFirewall(); err != nil {
+		t.Fatal(err)
+	}
+	log := strings.TrimPrefix(calls(), before)
+	for _, tool := range []string{"iptables", "ip6tables"} {
+		if !strings.Contains(log, tool+" -t filter -X PORTMASTER-BOOT-IN") ||
+			strings.Contains(log, "-j PORTMASTER-INGEST-") || strings.Contains(log, "-N PORTMASTER-") {
+			t.Fatalf("Unerwarteter Rückweg ohne Kern für %s", tool)
+		}
+	}
+	before = calls()
+	t.Setenv("TEST_COLD", "empty")
+	if err := DeactivateNfqueueFirewall(); err != nil {
+		t.Fatal(err)
+	}
+	log = strings.TrimPrefix(calls(), before)
+	for _, op := range []string{"-j PORTMASTER-", "-N ", "-D ", "-F ", "-X "} {
+		if strings.Contains(log, op) {
+			t.Errorf("Erneuter Rückweg bei fehlenden Ketten mit %s", op)
+		}
+	}
+}
+
+func TestLukisaOSColdRecoveryErrors(t *testing.T) {
+	for _, mode := range []string{"denied", "inconsistent"} {
+		t.Run(mode, func(t *testing.T) {
+			calls := fakeGuardTools(t)
+			t.Setenv("TEST_COLD", mode)
+			if err := DeactivateNfqueueFirewall(); err == nil || strings.Contains(calls(), "-j PORTMASTER-INGEST-OUTPUT") {
+				t.Fatal("Ungeklärte Zielkette beim Rückweg")
+			}
+		})
 	}
 }
 

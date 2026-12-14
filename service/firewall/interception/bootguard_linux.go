@@ -369,6 +369,24 @@ func releaseGuardLocked() error {
 	return err
 }
 
+// iptables-nft meldet einen Sprung zu einer fehlenden Kette bei -C als
+// Fehler. ChainExists deutet jeden Status 1 als fehlend. Nur eine gelungene
+// Tabellenabfrage darf in diesem Fall das Überspringen bestätigen.
+func cleanupTargetExists(tbls *iptables.IPTables, table, chain string) (bool, error) {
+	exists, err := tbls.ChainExists(table, chain)
+	if err != nil || exists {
+		return exists, err
+	}
+	chains, err := tbls.ListChains(table)
+	if err != nil {
+		return false, err
+	}
+	if slices.Contains(chains, chain) {
+		return false, fmt.Errorf("widersprüchliche Kettenabfrage für %s %s", table, chain)
+	}
+	return false, nil
+}
+
 // removeBootGuard removes the boot guard rules, if there are any, and
 // reports whether it found them. The caller must hold iptablesLock.
 func removeBootGuard() (removed bool, result error) {
@@ -381,6 +399,11 @@ func removeBootGuard() (removed bool, result error) {
 		for _, rule := range bootGuardOnce {
 			parts := strings.Fields(rule)
 			table, hook, chain := parts[0], parts[1], parts[3]
+			exists, err := cleanupTargetExists(tbls, table, chain)
+			if err != nil || !exists {
+				result = errors.Join(result, err)
+				continue
+			}
 			ok, err := tbls.Exists(table, hook, parts[2:]...)
 			if err != nil {
 				result = errors.Join(result, err)
@@ -393,19 +416,7 @@ func removeBootGuard() (removed bool, result error) {
 				}
 				removed = true
 			}
-			exists, err := tbls.ChainExists(table, chain)
-			if err != nil {
-				result = errors.Join(result, err)
-				continue
-			}
-			if !exists {
-				continue
-			}
-			if err = tbls.ClearChain(table, chain); err != nil {
-				result = errors.Join(result, err)
-				continue
-			}
-			result = errors.Join(result, tbls.DeleteChain(table, chain))
+			result = errors.Join(result, tbls.ClearAndDeleteChain(table, chain))
 		}
 	}
 	return removed, result

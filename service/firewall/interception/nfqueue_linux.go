@@ -527,34 +527,39 @@ func deactivateIPTables(protocol iptables.Protocol, rules, chains []string) erro
 
 	for _, rule := range rules {
 		splittedRule := strings.Split(rule, " ")
+		table, chain, spec := splittedRule[0], splittedRule[1], splittedRule[2:]
+		exists, err := cleanupTargetExists(tbls, table, splittedRule[3])
+		if err != nil {
+			multierr = multierror.Append(multierr, err)
+			continue
+		}
+		if !exists {
+			continue
+		}
 		if keepBootGuard {
-			table, chain, spec := splittedRule[0], splittedRule[1], splittedRule[2:]
 			if err := errors.Join(deleteRuleCopies(tbls, table, chain, temporaryJump(spec)), deleteRuleCopies(tbls, table, chain, spec)); err != nil {
 				multierr = multierror.Append(multierr, err)
 			}
 			continue
 		}
-		ok, err := tbls.Exists(splittedRule[0], splittedRule[1], splittedRule[2:]...)
+		ok, err := tbls.Exists(table, chain, spec...)
 		if err != nil {
 			multierr = multierror.Append(multierr, err)
 		}
 		if ok {
-			if err = tbls.Delete(splittedRule[0], splittedRule[1], splittedRule[2:]...); err != nil {
+			if err = tbls.Delete(table, chain, spec...); err != nil {
 				multierr = multierror.Append(multierr, err)
 			}
 		}
 	}
 
-	if keepBootGuard && multierr != nil {
+	if multierr != nil {
 		return multierr // Do not flush chains whose hooks may still be linked.
 	}
 
 	for _, chain := range chains {
 		splittedRule := strings.Split(chain, " ")
-		if err = tbls.ClearChain(splittedRule[0], splittedRule[1]); err != nil {
-			multierr = multierror.Append(multierr, err)
-		}
-		if err = tbls.DeleteChain(splittedRule[0], splittedRule[1]); err != nil {
+		if err = tbls.ClearAndDeleteChain(splittedRule[0], splittedRule[1]); err != nil {
 			multierr = multierror.Append(multierr, err)
 		}
 	}
