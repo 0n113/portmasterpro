@@ -75,10 +75,15 @@ jobs:
       run: |
         set -euo pipefail
         go test -mod=readonly -tags=lukisaos,pause_bus_test -short -timeout=90s -count=1 -v \
-          -run '^Test(LukisaOS|Handover|ResumeDNS|ResetLocalFilterState)' ./base/api ./service ./service/control ./service/core ./service/compat \
+          -run '^Test(LukisaOS|APIRequestLogging$|Handover|ResumeDNS|ResetLocalFilterState|ValidateArtifactFilename$|ParseIndexVerifiesSignature$)' ./base/api ./service ./service/control ./service/core ./service/compat \
           ./service/firewall ./service/firewall/interception ./service/firewall/interception/nfq \
-          ./service/nameserver | tee "$RUNNER_TEMP/ergebnisse"
+          ./service/nameserver ./service/interop ./service/updates | tee "$RUNNER_TEMP/ergebnisse"
         for fall in LukisaOSImageUpdates LukisaOSInstalledIdentity LukisaOSPausePrivateBus \
+                    APIRequestLogging LukisaOSInteropPing LukisaOSIntelInvalidIndex LukisaOSIntelRepair \
+                    LukisaOSIntelChangedFile LukisaOSIntelRollback LukisaOSIntelImageScan \
+                    LukisaOSColdRecovery LukisaOSColdRecoveryErrors LukisaOSPauseFinalOwner \
+                    LukisaOSNoImplicitApproval LukisaOSPauseSlowReset LukisaOSPauseExpiredDuringReset \
+                    LukisaOSOwnerLostBeforeStateChange LukisaOSPauseDNSWechselBeiAbfrage \
                     LukisaOSStopHandover ResetLocalFilterStateIPv4Only LukisaOSPauseDNS \
                     LukisaOSAppAuthDenied LukisaOSSelfcheckPause LukisaOSDNSRerouteTransport LukisaOSDNSRedirectRules \
                     HandoverFailures ResumeDNSLocalOnly ResumeDNSAddressFailure LukisaOSCorePreparationBarrier LukisaOSVerdictBoundary LukisaOSResumeShutdown; do
