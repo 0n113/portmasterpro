@@ -40,6 +40,7 @@ func (h *localFilterHandle) Delete(table ct.Table, family ct.Family, c ct.Con) e
 
 func installLocalFilterHandle(t *testing.T) *localFilterHandle {
 	t.Helper()
+	installDNSHostAddresses(t)
 	h := &localFilterHandle{
 		t:       t,
 		rows:    make(map[ct.Family][]ct.Con),
@@ -85,7 +86,7 @@ func TestResetLocalFilterStateSelection(t *testing.T) {
 		marks, removed []uint32
 	}{
 		{"Beginn", true, []uint32{MarkBlockAlways, MarkDropAlways, MarkRerouteNS}, []uint32{1, 2, 3}},
-		{"Ende", false, []uint32{0}, []uint32{10, 11}},
+		{"Ende", false, []uint32{0}, []uint32{10}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := installLocalFilterHandle(t)
@@ -105,6 +106,7 @@ func TestResetLocalFilterStateSelection(t *testing.T) {
 
 //nolint:paralleltest // Ersetzt den gemeinsamen Conntrack-Handle.
 func TestResetLocalFilterStateErrors(t *testing.T) {
+	installDNSHostAddresses(t)
 	installFakeConntrack(t, nil)
 	if err := ResetLocalFilterState(true, true); !errors.Is(err, errNFCTNotInitialized) {
 		t.Fatalf("fehlender Handle: %v", err)
@@ -132,7 +134,7 @@ func TestResetLocalFilterStateRetry(t *testing.T) {
 	if err := ResetLocalFilterState(false, true); err != nil {
 		t.Fatal(err)
 	}
-	if !broken.isClosed() || opener.count() != 1 || len(h.removed[ct.IPv4]) != 2 || len(h.removed[ct.IPv6]) != 2 {
+	if !broken.isClosed() || opener.count() != 1 || len(h.removed[ct.IPv4]) != 1 || len(h.removed[ct.IPv6]) != 1 {
 		t.Fatal("Abfrage nach Handle-Wechsel unvollständig")
 	}
 }
