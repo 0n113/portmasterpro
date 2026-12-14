@@ -51,6 +51,7 @@ var (
 
 	disableInterception bool
 	isStarted           atomic.Bool
+	errGuardHandover    = errors.New("could not hand over to boot guard")
 )
 
 func init() {
@@ -104,7 +105,12 @@ func stop() error {
 
 	metrics.stop()
 	if err := stopInterception(); err != nil {
+		if errors.Is(err, errGuardHandover) {
+			// The queues and the core rules are still in use. Allow a retry.
+			isStarted.Store(true)
+		}
 		log.Errorf("failed to stop interception module: %s", err)
+		return err
 	}
 	return nil
 }

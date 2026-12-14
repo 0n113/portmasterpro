@@ -1,6 +1,7 @@
 package interception
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -36,6 +37,9 @@ var (
 
 	isRunning      atomic.Bool
 	shutdownSignal = make(chan struct{})
+	// Serialize changes to queue ownership, including a failed handover.
+	queueLifecycle sync.Mutex
+	guardRetry     bool // protected by queueLifecycle
 
 	// iptablesLock serializes the multi-step iptables sequences of activation,
 	// deactivation and jump rule maintenance against each other.
@@ -232,8 +236,12 @@ func activateNfqueueFirewall() error {
 	}
 
 	// The Portmaster rules are in place, the boot guard is not needed anymore.
-	if !keepBootGuard && removeBootGuard() {
-		log.Infof("interception: removed the boot guard, the firewall rules are in place")
+	if !keepBootGuard {
+		if removed, err := removeBootGuard(); err != nil {
+			log.Warningf("interception: could not fully remove boot guard: %s", err)
+		} else if removed {
+			log.Infof("interception: removed the boot guard, the firewall rules are in place")
+		}
 	}
 
 	if err := nfq.InitNFCT(); err != nil {
@@ -258,7 +266,7 @@ func activateNfqueueFirewall() error {
 }
 
 // DeactivateNfqueueFirewall drops portmaster related IP tables rules.
-// Any errors encountered accumulated into a *multierror.Error.
+// Reports cleanup errors, including partial boot guard removal.
 func DeactivateNfqueueFirewall() error {
 	return deactivateNfqueueFirewall(false)
 }
@@ -266,15 +274,6 @@ func DeactivateNfqueueFirewall() error {
 func deactivateNfqueueFirewall(maintainGuard bool) error {
 	iptablesLock.Lock()
 	defer iptablesLock.Unlock()
-
-	// Only explicit recovery may release both protections. Also called
-	// during cleanup of a partially failed start.
-	if maintainGuard {
-		if err := activateBootGuardLocked(); err != nil {
-			nfq.TeardownNFCT()
-			return err // Retain the core rules if the handover failed.
-		}
-	}
 
 	// IPv4
 	var result *multierror.Error
@@ -290,7 +289,9 @@ func deactivateNfqueueFirewall(maintainGuard bool) error {
 	}
 
 	if !maintainGuard {
-		removeBootGuard()
+		if _, err := removeBootGuard(); err != nil {
+			result = multierror.Append(result, err)
+		}
 		if keepBootGuard {
 			for _, protocol := range guardFamilies() {
 				if err := setGuardFallback(protocol, false); err != nil {
@@ -303,6 +304,12 @@ func deactivateNfqueueFirewall(maintainGuard bool) error {
 	_ = nfq.DeleteAllMarkedConnection()
 	nfq.TeardownNFCT()
 
+	if keepBootGuard && !maintainGuard && result != nil {
+		// The recovery CLI strips some message strings from multierror.
+		// Already absent guards are handled at the lookups. Report actual
+		// failed operations, even when one tool returned a similar message.
+		return errors.Join(result.Errors...)
+	}
 	return result.ErrorOrNil()
 }
 
@@ -334,6 +341,8 @@ func activateIPTables(protocol iptables.Protocol, rules, once, chains []string, 
 				if err := tbls.NewChain(splittedRule[0], splittedRule[1]); err != nil {
 					return err
 				}
+			} else if err := repairGuardChain(tbls, splittedRule[1]); err != nil {
+				return err
 			}
 			continue
 		}
@@ -354,6 +363,12 @@ func activateIPTables(protocol iptables.Protocol, rules, once, chains []string, 
 
 		if preserve {
 			if err := ensureGuardJump(tbls, splittedRule); err != nil {
+				return err
+			}
+			continue
+		}
+		if keepBootGuard {
+			if err := prepareCoreJump(tbls, splittedRule, false); err != nil {
 				return err
 			}
 			continue
@@ -430,7 +445,10 @@ func reinsertDisplacedRules(protocol iptables.Protocol, once []string) (reinsert
 			firstRule = rules[1]
 		}
 		// check if the first rule of the chain is the portmaster rule
-		if !strings.HasSuffix(firstRule, pmChainName) {
+		if keepBootGuard && table == "filter" && strings.Contains(firstRule, "PORTMASTER-BOOT-") {
+			return nil, fmt.Errorf("guard still active on %s", chain)
+		}
+		if firstRule != "-A "+chain+" -j "+pmChainName {
 			rulesToUpdate = append(rulesToUpdate, onceRule)
 		}
 	}
@@ -513,9 +531,16 @@ func deactivateIPTables(protocol iptables.Protocol, rules, chains []string) erro
 
 // StartNfqueueInterception starts the nfqueue interception.
 func StartNfqueueInterception(packets chan<- packet.Packet) (err error) {
+	queueLifecycle.Lock()
+	defer queueLifecycle.Unlock()
 	if !isRunning.CompareAndSwap(false, true) {
+		if guardRetry {
+			// A partial start whose cleanup failed may still own queues.
+			return errGuardHandover
+		}
 		return nil // already running
 	}
+	guardRetry = false
 
 	// Reset shutdown signal
 	shutdownSignal = make(chan struct{})
@@ -566,10 +591,11 @@ func StartNfqueueInterception(packets chan<- packet.Packet) (err error) {
 		// Leave the guard in place on every initialization error. A concurrent
 		// stop must not lose the guard it just installed.
 		iptablesLock.Lock()
-		if isRunning.Load() {
-			removeBootGuard()
-		}
+		err = releaseGuardLocked()
 		iptablesLock.Unlock()
+		if err != nil {
+			return fmt.Errorf("interception: could not hand over to core: %w", err)
+		}
 	}
 
 	// Safety check: ensure Portmaster's iptables jump rules remain at the top of their chains.
@@ -634,8 +660,21 @@ func maintainRuleOrder(w *mgr.WorkerCtx, delays []time.Duration, interval time.D
 
 // StopNfqueueInterception stops the nfqueue interception.
 func StopNfqueueInterception() error {
+	queueLifecycle.Lock()
+	defer queueLifecycle.Unlock()
 	if !isRunning.CompareAndSwap(true, false) {
 		return nil // not running
+	}
+
+	// Cover local and forwarded traffic in both families before the first
+	// queue goes away. On failure retain the handler, queues and core rules.
+	if keepBootGuard {
+		if err := ActivateBootGuard(); err != nil {
+			guardRetry = true
+			isRunning.Store(true)
+			return fmt.Errorf("%w: %w", errGuardHandover, err)
+		}
+		guardRetry = false
 	}
 
 	// Signal shutdown to packet handler
