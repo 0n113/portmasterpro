@@ -175,14 +175,14 @@ pub async fn connect(uri: &str) -> Result<PortAPI, Error> {
                                                     debug!("subscriber for command {} closed read side: {}", id, err);
                                                 }
                                             },
-                                            Err(err) => {
-                                                error!("invalid command: {}", err);
+                                            Err(_) => {
+                                                error!("invalid command");
                                             }
                                         }
                                     }
                                 },
-                                Err(err) => {
-                                    error!("failed to deserialize message: {}", err)
+                                Err(_) => {
+                                    error!("failed to deserialize message")
                                 }
                             }
                         }
@@ -195,7 +195,7 @@ pub async fn connect(uri: &str) -> Result<PortAPI, Error> {
                     cmd.msg.id = id;
                     let blob: String = cmd.msg.into();
 
-                    debug!("Sending websocket frame: {}", blob);
+                    debug!("Sending websocket frame for command {}", id);
 
                     match client.send(tokio_websockets::Message::text(blob)).await {
                         Ok(_) => {

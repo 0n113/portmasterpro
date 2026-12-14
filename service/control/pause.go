@@ -9,8 +9,15 @@ import (
 	"github.com/safing/portmaster/service/mgr"
 )
 
-func (c *Control) pause(duration time.Duration) (retErr error) {
+func (c *Control) pause(duration time.Duration) error {
+	return c.pauseWithApproval(duration, nil)
+}
+
+func (c *Control) pauseWithApproval(duration time.Duration, valid func() bool) (retErr error) {
 	if c.instance.IsShuttingDown() {
+		if localPause {
+			return errors.New("system is shutting down")
+		}
 		c.mgr.Debug("Cannot pause: system is shutting down")
 		return nil
 	}
@@ -19,8 +26,10 @@ func (c *Control) pause(duration time.Duration) (retErr error) {
 	defer c.locker.Unlock()
 
 	defer func() {
-		// update states after pause attempt
-		c.updateStatesAndNotify()
+		// Eine gescheiterte Übernahme lässt auch bisherige Fehler sichtbar.
+		if !localPause || retErr == nil {
+			c.updateStatesAndNotify()
+		}
 		// log error if pause failed
 		if retErr != nil {
 			c.mgr.Error("Failed to pause: " + retErr.Error())
@@ -29,6 +38,14 @@ func (c *Control) pause(duration time.Duration) (retErr error) {
 
 	if duration <= 0 {
 		return errors.New("invalid pause duration")
+	}
+
+	if localPause {
+		// Die Bestätigung kann während des Herunterfahrens eingetroffen sein.
+		if c.instance.IsShuttingDown() {
+			return errors.New("system is shutting down")
+		}
+		return c.beginLocalPause(duration, valid)
 	}
 
 	// Stop resume worker if running and start a new one later.
@@ -52,15 +69,22 @@ func (c *Control) pause(duration time.Duration) (retErr error) {
 }
 
 func (c *Control) resume() error {
-	_, err := c.doResume(nil)
+	return c.resumeWithApproval(nil)
+}
+
+func (c *Control) resumeWithApproval(valid func() bool) error {
+	_, err := c.doResume(nil, valid)
 	return err
 }
 
 // doResume resumes normal operation. If called from a resume worker (wc is
 // set), it does nothing and reports superseded if that worker was stopped
 // (e.g. replaced by a new pause request) while waiting for the lock.
-func (c *Control) doResume(wc *mgr.WorkerCtx) (superseded bool, retErr error) {
+func (c *Control) doResume(wc *mgr.WorkerCtx, valid func() bool) (superseded bool, retErr error) {
 	if c.instance.IsShuttingDown() {
+		if localPause {
+			return false, errors.New("system is shutting down")
+		}
 		c.mgr.Debug("Cannot resume: system is shutting down")
 		return false, nil
 	}
@@ -70,6 +94,12 @@ func (c *Control) doResume(wc *mgr.WorkerCtx) (superseded bool, retErr error) {
 
 	if wc != nil && wc.IsDone() {
 		return true, nil
+	}
+	if valid != nil && !valid() {
+		return false, errors.New("authorization expired before resuming")
+	}
+	if localPause && c.instance.IsShuttingDown() {
+		return false, errors.New("system is shutting down")
 	}
 
 	defer func() {
@@ -83,6 +113,9 @@ func (c *Control) doResume(wc *mgr.WorkerCtx) (superseded bool, retErr error) {
 
 	c.stopResumeWorker()
 
+	if localPause {
+		return false, c.resumeLocalFilter()
+	}
 	if c.pauseInfo.Interception {
 		if err := c.instance.InterceptionGroup().Start(); err != nil {
 			return false, err
@@ -110,11 +143,16 @@ func (c *Control) stopResumeWorker() {
 func (c *Control) startResumeWorker(duration time.Duration) {
 	// Strip monotonic clock from deadline to force wall-clock comparison.
 	// This is critical for VM suspend/resume and system sleep scenarios.
-	deadline := time.Now().Round(0).Add(duration)
-	c.pauseInfo.TillTime = deadline
+	c.startResumeWorkerAt(time.Now().Round(0).Add(duration))
+}
+
+// Anzeige und Timer erhalten dasselbe Ende. Bei lokaler Pause behält
+// der Timer die monotone Zeitkomponente. Der Aufrufer hält c.locker.
+func (c *Control) startResumeWorkerAt(deadline time.Time) {
+	c.pauseInfo.TillTime = deadline.Round(0)
 
 	resumerWorkerFunc := func(wc *mgr.WorkerCtx) error {
-		wc.Info(fmt.Sprintf("Scheduling resume in %v", duration))
+		wc.Info(fmt.Sprintf("Scheduling resume in %v", time.Until(deadline)))
 
 		// Timer for the deadline.
 		timer := time.NewTimer(time.Until(deadline))
@@ -131,7 +169,7 @@ func (c *Control) startResumeWorker(duration time.Duration) {
 				return nil
 			case <-ticker.C:
 				// Check wall-clock time.
-				if time.Now().Round(0).After(deadline) {
+				if (localPause && !LocalPauseActive()) || (!localPause && time.Now().Round(0).After(deadline)) {
 					needToAutoResume = true
 				}
 			case <-timer.C:
@@ -141,7 +179,7 @@ func (c *Control) startResumeWorker(duration time.Duration) {
 
 		// Time to resume
 		wc.Info("Resuming...")
-		superseded, err := c.doResume(wc)
+		superseded, err := c.doResume(wc, nil)
 		if superseded {
 			wc.Info("Resume canceled, pause was changed meanwhile.")
 			return nil
@@ -187,13 +225,22 @@ func (c *Control) updateStatesAndNotify() {
 	title := "Portmaster paused"
 	message := fmt.Sprintf("%s until %v", title, c.pauseInfo.TillTime.Format(time.TimeOnly))
 
+	if localPause {
+		title = "Firewall pausiert"
+		message = "Ungefilterte Verbindungen bis " + c.pauseInfo.TillTime.Format(time.TimeOnly)
+		if c.pauseInfo.Disabled {
+			title = "Firewall aus"
+			message = "Ungefilterte Verbindungen bis zum Einschalten oder Neustart des Firewall-Dienstes."
+		}
+	}
+	info := c.pauseInfo
 	c.pauseNotification = &notifications.Notification{
 		EventID:      "control:paused",
 		Type:         notifications.Warning,
 		Title:        title,
 		Message:      message,
 		ShowOnSystem: false, // TODO: Before enabling, ensure that UI client (Tauri implementation) supports ActionTypeWebhook.
-		EventData:    &c.pauseInfo,
+		EventData:    &info,
 		AvailableActions: []*notifications.Action{
 			{
 				Text: "Resume",
@@ -206,6 +253,11 @@ func (c *Control) updateStatesAndNotify() {
 		},
 	}
 
+	if localPause {
+		// Wieder einschalten ausschließlich über die bestätigte D-Bus-Aktion.
+		c.pauseNotification.AvailableActions = []*notifications.Action{}
+		c.pauseNotification.ShowOnSystem = true
+	}
 	notifications.Notify(c.pauseNotification)
 	c.pauseNotification.SyncWithState(c.states)
 }
@@ -225,12 +277,19 @@ func (c *Control) updateStatesAndNotifyError(errDescription string, err error) {
 	// (and thereby orphan) the pause notification, which stays valid while the
 	// pause state is unchanged.
 	c.deleteErrorNotification()
+	info := c.pauseInfo
 	c.errorNotification = &notifications.Notification{
 		EventID:   "control:error",
 		Type:      notifications.Error,
 		Title:     errDescription,
 		Message:   err.Error(),
-		EventData: &c.pauseInfo,
+		EventData: &info,
+	}
+	if localPause {
+		c.errorNotification.Title = "Firewall – Einschalten unvollständig"
+		c.errorNotification.Message = "Die Pause ist beendet. Bestehende Verbindungen konnten nicht vollständig bereinigt werden. Bitte erneut einschalten."
+		c.errorNotification.ShowOnSystem = true
+		c.errorNotification.AvailableActions = []*notifications.Action{}
 	}
 	notifications.Notify(c.errorNotification)
 	c.errorNotification.SyncWithState(c.states)

@@ -66,6 +66,36 @@ func RegisterHandleFunc(path string, handleFunc func(http.ResponseWriter, *http.
 	return mainMux.HandleFunc(path, handleFunc)
 }
 
+// Tauri sends structured NetQuery filters in POST bodies. These are the
+// four read handlers in service/netquery/module_api.go. Do not extend
+// this to a prefix: history clearing and cleanup are mutations.
+func localReadQuery(r *http.Request) bool {
+	if !LocalReadsOnly || r.Method != http.MethodPost || r.RemoteAddr == endpointBridgeRemoteAddress {
+		return false
+	}
+	switch r.URL.Path {
+	case apiV1Path + "netquery/query", apiV1Path + "netquery/query/batch",
+		apiV1Path + "netquery/charts/bandwidth", apiV1Path + "netquery/charts/connection-active":
+		return true
+	}
+	return false
+}
+
+// Enforce the policy at the listener, before public and dynamic endpoints.
+// The database WebSocket starts with a GET and checks each operation itself.
+func localAPIHandler(next http.Handler) http.Handler {
+	if !LocalReadsOnly {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, read, ok := getEffectiveMethod(r); !ok || (!read && !localReadQuery(r)) {
+			http.Error(w, "Use the authorized system bus for changes.", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func startServer() {
 	// Check if server is enabled.
 	if !EnableServer {
@@ -74,10 +104,10 @@ func startServer() {
 
 	// Configure server.
 	server.Addr = ListenAddress()
-	server.Handler = &mainHandler{
+	server.Handler = localAPIHandler(&mainHandler{
 		// TODO: mainMux should not be modified anymore.
 		mux: mainMux,
-	}
+	})
 
 	// Start server manager.
 	module.mgr.Go("http server manager", serverManager)
@@ -141,12 +171,14 @@ func (mh *mainHandler) handle(w http.ResponseWriter, r *http.Request) error {
 	r = r.WithContext(ctx)
 	lrw := NewLoggingResponseWriter(w, r)
 
-	tracer.Tracef("api request: %s ___ %s %s", r.RemoteAddr, lrw.Request.Method, r.RequestURI)
+	// Auch verworfene Anfragen können private Daten in Pfad, Methode,
+	// Kopfzeilen und Parserfehlern enthalten. Nur die Fehlerklasse protokollieren.
+	tracer.Trace("api: request started")
 	defer func() {
 		// Log request status.
 		if lrw.Status != 0 {
 			// If lrw.Status is 0, the request may have been hijacked.
-			tracer.Debugf("api request: %s %d %s %s", lrw.Request.RemoteAddr, lrw.Status, lrw.Request.Method, lrw.Request.RequestURI)
+			tracer.Debugf("api: request finished with status %d", lrw.Status)
 		}
 		tracer.Submit()
 	}()
@@ -159,7 +191,7 @@ func (mh *mainHandler) handle(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("X-DNS-Prefetch-Control", "off")
 
 	// Add CSP Header in production mode.
-	if !devMode() {
+	if LocalReadsOnly || !devMode() {
 		w.Header().Set(
 			"Content-Security-Policy",
 			"default-src 'self'; "+
@@ -173,7 +205,7 @@ func (mh *mainHandler) handle(w http.ResponseWriter, r *http.Request) error {
 	// its own domain to 127.0.0.1 sends its domain as Host (and as Origin), and
 	// would pass the Origin check below (DNS rebinding).
 	if r.RemoteAddr != endpointBridgeRemoteAddress && !isAllowedAPIHost(r.Host) {
-		tracer.Warningf("api: denied request from %s: foreign Host header %q", r.RemoteAddr, r.Host)
+		tracer.Warning("api: denied request: foreign Host header")
 		http.Error(lrw, "Invalid Host.", http.StatusForbidden)
 		return nil
 	}
@@ -186,7 +218,7 @@ func (mh *mainHandler) handle(w http.ResponseWriter, r *http.Request) error {
 		// Parse origin URL.
 		originURL, err := url.Parse(origin)
 		if err != nil {
-			tracer.Warningf("api: denied request from %s: failed to parse origin header: %s", r.RemoteAddr, err)
+			tracer.Warning("api: denied request: invalid Origin header")
 			http.Error(lrw, "Invalid Origin.", http.StatusForbidden)
 			return nil
 		}
@@ -203,13 +235,13 @@ func (mh *mainHandler) handle(w http.ResponseWriter, r *http.Request) error {
 			// This currently allows access from any browser extension.
 			// Can we reduce that to only our browser extension?
 			// Also, what do we need to support Firefox?
-		case devMode() &&
+		case !LocalReadsOnly && devMode() &&
 			utils.StringInSlice(allowedDevCORSOrigins, originURL.Hostname()):
 			// We are in dev mode and the request is coming from the allowed
 			// development origins.
 		default:
 			// Origin and Host do NOT match!
-			tracer.Warningf("api: denied request from %s: Origin (`%s`) and Host (`%s`) do not match", r.RemoteAddr, origin, r.Host)
+			tracer.Warning("api: denied request: Origin and Host do not match")
 			http.Error(lrw, "Cross-Origin Request Denied.", http.StatusForbidden)
 			return nil
 
@@ -310,9 +342,9 @@ func (mh *mainHandler) handle(w http.ResponseWriter, r *http.Request) error {
 	defer func() {
 		if panicValue := recover(); panicValue != nil {
 			// Log failure.
-			log.Errorf("api: handler panic: %s", panicValue)
+			log.Error("api: handler panic")
 			// Respond with a server error.
-			if devMode() {
+			if !LocalReadsOnly && devMode() {
 				http.Error(
 					lrw,
 					fmt.Sprintf(

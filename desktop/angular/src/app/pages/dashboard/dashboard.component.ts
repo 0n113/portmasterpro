@@ -5,6 +5,7 @@ import { Router } from "@angular/router";
 import { BandwidthChartResult, ChartResult, Database, Netquery, PortapiService, Verdict } from "@safing/portmaster-api";
 import { SfngTabGroupComponent } from "@safing/ui";
 import { filter, interval, repeat, startWith } from "rxjs";
+import { nativeFirewallControl } from "src/app/services/status.types";
 import { DefaultBandwidthChartConfig, SfngNetqueryLineChartComponent } from "src/app/shared/netquery/line-chart/line-chart";
 import { MAP_HANDLER, MapRef } from "src/app/shared/map-renderer";
 import { CircularBarChartConfig, splitQueryResult } from "src/app/shared/netquery/circular-bar-chart/circular-bar-chart.component";
@@ -166,6 +167,7 @@ export class DashboardPageComponent implements OnInit, AfterViewInit {
 
   data: any;
 
+  readonly showNews = !nativeFirewallControl;
   news?: News | 'pending' = 'pending';
 
   private mapRef: MapRef | null = null;
@@ -228,6 +230,8 @@ export class DashboardPageComponent implements OnInit, AfterViewInit {
   }
 
   ngAfterViewInit(): void {
+    if (!this.showNews) return;
+
     interval(15000)
       .pipe(
         takeUntilDestroyed(this.destroyRef),
@@ -248,7 +252,7 @@ export class DashboardPageComponent implements OnInit, AfterViewInit {
       })
   }
 
-  async ngOnInit() {
+  private subscribeToNews(): void {
     this.portapi.getResource<News>(newsResourceIdentifier)
       .pipe(
         repeat({ delay: 60000 }),
@@ -264,6 +268,10 @@ export class DashboardPageComponent implements OnInit, AfterViewInit {
           this.cdr.markForCheck();
         }
       });
+  }
+
+  async ngOnInit() {
+    if (this.showNews) this.subscribeToNews();
 
     this.netquery
       .batch({

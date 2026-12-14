@@ -24,7 +24,7 @@
 
 
 
-  <app-dashboard-widget id="stats" label="Recent Activity">
+  <app-dashboard-widget id="stats" label="Recent Activity" [style.grid-column-end]="showNews ? null : '-1'">
     <!-- Mini Stats -->
     <div class="mini-stats-list">
       <div class="mini-stat" routerLink="/monitor" [queryParams]="{q: 'verdict:3 verdict:4'}">
@@ -138,7 +138,7 @@
     <sfng-netquery-line-chart class="block w-full h-full" [data]="bandwidthLineChart" [config]="bwChartConfig"></sfng-netquery-line-chart>
   </app-dashboard-widget>
 
-  <app-dashboard-widget class="flex-grow relative" id="news" label="News">
+  <app-dashboard-widget *ngIf="showNews" class="flex-grow relative" id="news" label="News">
 
     <div class="flex flex-col items-center justify-center w-full h-full gap-2 font-light" *ngIf="!news">
       <span>News is only available if intel data updates are enabled</span>

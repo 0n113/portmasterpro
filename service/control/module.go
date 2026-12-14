@@ -11,6 +11,7 @@ import (
 )
 
 type PauseInfo struct {
+	Disabled     bool `json:",omitempty"`
 	Interception bool      // Whether Portmaster interception is paused
 	SPN          bool      // Always false: this build has no SPN. Kept for clients that expect the field.
 	TillTime     time.Time // When the pause will end
@@ -26,9 +27,11 @@ type Control struct {
 	pauseNotification *notifications.Notification
 	errorNotification *notifications.Notification
 	pauseInfo         PauseInfo
+	pauseAuthorization pauseAuthorization
 }
 
 type instance interface {
+	filterInstance
 	InterceptionGroup() *mgr.GroupModule
 	IsShuttingDown() bool
 }
@@ -63,13 +66,20 @@ func (u *Control) States() *mgr.StateMgr {
 }
 
 func (c *Control) Start() error {
+	c.startPauseAuthorization()
 	return nil
 }
 
 func (c *Control) Stop() error {
+	c.stopPauseAuthorization()
 	c.locker.Lock()
 	defer c.locker.Unlock()
 	c.stopResumeWorker()
+	if localPause {
+		c.endLocalPause()
+		c.pauseInfo = PauseInfo{}
+		c.updateStatesAndNotify()
+	}
 
 	return nil
 }

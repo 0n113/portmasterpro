@@ -88,4 +88,16 @@ func TestParseIndexVerifiesSignature(t *testing.T) {
 	if err == nil {
 		t.Error("tampered index must fail")
 	}
+
+	t.Run("LeererEintrag", func(t *testing.T) {
+		t.Parallel()
+		malformed := Index{Name: "TEST", Version: "1.0.0", Artifacts: []*Artifact{nil}}
+		raw, err := malformed.Export(key, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if parsed, err := ParseIndex(raw, "", trustStore); err == nil || parsed != nil {
+			t.Fatal("Auch bei gültiger Signatur muss ein leerer Dateieintrag abgewiesen werden")
+		}
+	})
 }

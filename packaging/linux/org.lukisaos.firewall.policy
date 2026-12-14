@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD polkit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
+<policyconfig>
+  <vendor>lukisaOS</vendor>
+  <action id="org.lukisaos.firewall.pause-5">
+    <description>Firewall für 5 Minuten pausieren</description>
+    <message>Für 5 Minuten entfällt die Firewall-Filterung für alle Benutzer auf diesem Gerät. Bestätigen Sie diese Pause erneut als Administrator. Die Freigabe wird nicht gespeichert.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.lukisaos.firewall.pause-15">
+    <description>Firewall für 15 Minuten pausieren</description>
+    <message>Für 15 Minuten entfällt die Firewall-Filterung für alle Benutzer auf diesem Gerät. Bestätigen Sie diese Pause erneut als Administrator. Die Freigabe wird nicht gespeichert.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.lukisaos.firewall.pause-60">
+    <description>Firewall für 60 Minuten pausieren</description>
+    <message>Für 60 Minuten entfällt die Firewall-Filterung für alle Benutzer auf diesem Gerät. Bestätigen Sie diese Pause erneut als Administrator. Die Freigabe wird nicht gespeichert.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.lukisaos.firewall.disable">
+    <description>Firewall für alle Benutzer ausschalten</description>
+    <message>Die Firewall-Filterung entfällt für alle Benutzer auf diesem Gerät bis zum Wiedereinschalten oder Neustart des Firewall-Dienstes. Bestätigen Sie das Ausschalten erneut als Administrator. Die Freigabe wird nicht gespeichert.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.lukisaos.firewall.resume">
+    <description>Firewall für alle Benutzer wieder einschalten</description>
+    <message>Die Firewall filtert Verbindungen für alle Benutzer auf diesem Gerät wieder sofort. Bestätigen Sie das Wiedereinschalten als Administrator. Die Freigabe wird nicht gespeichert.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

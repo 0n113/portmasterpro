@@ -4,7 +4,7 @@ import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, On
 import { ConfigService, DebugAPI, PortapiService, StringSetting } from '@safing/portmaster-api';
 import { tap } from 'rxjs/operators';
 import { AppComponent } from 'src/app/app.component';
-import { NotificationType, NotificationsService, StatusService, VersionStatus, GetModuleState, ControlPauseStateData } from 'src/app/services';
+import { NotificationType, NotificationsService, StatusService, VersionStatus, GetModuleState, ControlPauseStateData, nativeFirewallControl, nativePauseLabel, nativeResumeFailed } from 'src/app/services';
 import { ActionIndicatorService } from 'src/app/shared/action-indicator';
 import { fadeInAnimation, fadeOutAnimation } from 'src/app/shared/animations';
 import { ExitService } from 'src/app/shared/exit-screen';
@@ -37,19 +37,24 @@ export class NavigationComponent implements OnInit {
   /** The color to use for the notifcation-available hint (dot) */
   notificationColor = 'text-green-300';
 
+  readonly useNativePause = nativeFirewallControl;
+  resumeFailed = false;
   pauseState: ControlPauseStateData | null = null;
   get isPaused(): boolean { return this.pauseState?.Interception===true; }
   get pauseInfo(): string {
+    if (this.useNativePause) return nativePauseLabel(this.pauseState, this.resumeFailed);
     if (this.pauseState?.Interception===true)
       return 'Portmaster is paused';
     return '';
   }
   get pauseInfoTillTime(): string {
-    if (this.isPaused && this.pauseState?.TillTime) {
+    if (!this.resumeFailed && this.isPaused && this.pauseState?.TillTime) {
+      if (this.useNativePause && this.pauseState.Disabled === true) return '';
       const date = new Date(this.pauseState.TillTime);
       if (isNaN(date.getTime()) || date.getTime() < Date.now())
         return '';    
-      return `Auto-resume at ${date.toLocaleTimeString(undefined, { hour12: false })}`;
+      const time = date.toLocaleTimeString(undefined, { hour12: false });
+      return this.useNativePause ? `Automatisch aktiv ab ${time}` : `Auto-resume at ${time}`;
     }
     return '';
   }
@@ -111,7 +116,9 @@ export class NavigationComponent implements OnInit {
       });
 
     this.statusService.status$.subscribe(status => {
+      this.resumeFailed = nativeResumeFailed(status);
       this.pauseState = GetModuleState(status, 'Control', 'control:paused')?.Data || null;
+      this.cdr.markForCheck();
     });
 
     this.configService.watch<StringSetting>('filter/defaultAction')
@@ -180,6 +187,7 @@ export class NavigationComponent implements OnInit {
    * UI bundle.
    */
   reloadUI(_: Event) {
+    if (this.useNativePause) return;
     this.portapi.reloadUI()
       .pipe(
         tap(() => {
@@ -197,6 +205,7 @@ export class NavigationComponent implements OnInit {
    * Clear the DNS name cache.
    */
   clearDNSCache(_: Event) {
+    if (this.useNativePause) return;
     this.portapi.clearDNSCache()
       .subscribe(this.actionIndicator.httpObserver(
         'DNS Cache Cleared',
@@ -205,6 +214,7 @@ export class NavigationComponent implements OnInit {
   }
 
   cleanupHistory(_: Event) {
+    if (this.useNativePause) return;
     this.portapi.cleanupHistory()
       .subscribe(this.actionIndicator.httpObserver(
         'Network History Cleaned Up',
@@ -219,6 +229,7 @@ export class NavigationComponent implements OnInit {
    * @param event - The mouse event
    */
   downloadUpdates(event: Event) {
+    if (this.useNativePause) return;
     this.portapi.checkForUpdates()
       .subscribe(this.actionIndicator.httpObserver(
         'Downloading Updates ...',
@@ -231,6 +242,7 @@ export class NavigationComponent implements OnInit {
    * Trigger a shutdown of the portmaster-core service
    */
   shutdown(_: Event) {
+    if (this.useNativePause) return;
     this.exitService.shutdownPortmaster();
   }
 
@@ -247,6 +259,7 @@ export class NavigationComponent implements OnInit {
     event.preventDefault();
     event.stopPropagation();
 
+    if (this.useNativePause) return;
     this.portapi.restartPortmaster()
       .subscribe(this.actionIndicator.httpObserver(
         'Restarting ...',
@@ -260,6 +273,9 @@ export class NavigationComponent implements OnInit {
     event.preventDefault();
     event.stopPropagation();
 
+    // Only the native menu can request fresh administrator approval.
+    if (this.useNativePause) return;
+
     this.portapi.pause(duration)
       .subscribe(this.actionIndicator.httpObserver(
         'Pausing ...',
@@ -271,6 +287,8 @@ export class NavigationComponent implements OnInit {
     // expanding the accordion body.
     event.preventDefault();
     event.stopPropagation();
+
+    if (this.useNativePause) return;
 
     let msg = 'Resuming ...';
     if (this.pauseState?.Interception===true)
@@ -303,6 +321,7 @@ export class NavigationComponent implements OnInit {
   }
 
   resetBroadcastState() {
+    if (this.useNativePause) return;
     this.portapi.resetBroadcastState()
       .subscribe(this.actionIndicator.httpObserver(
         'Notifications State Cleared',

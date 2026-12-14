@@ -16,6 +16,7 @@ import (
 
 	"github.com/safing/portmaster/base/log"
 	"github.com/safing/portmaster/service/compat"
+	"github.com/safing/portmaster/service/control"
 	_ "github.com/safing/portmaster/service/core/base"
 	"github.com/safing/portmaster/service/firewall/inspection"
 	"github.com/safing/portmaster/service/firewall/interception"
@@ -196,6 +197,19 @@ func SetExternalVerdictHandler(fn ExtVerdictHandlerFunc) error {
 	return nil
 }
 
+func applyLocalPause(pkt packet.Packet, active bool) bool {
+	// Die zeitlich begrenzte, vom Administrator bestätigte Pause lässt
+	// die Übernahme aktiv. Ein einmaliges Urteil setzt keine bleibende
+	// Freigabe für die Verbindung. Dienstende und Startschutz bleiben getrennt.
+	if active && !pkt.InfoOnly() {
+		if err := pkt.Accept(); err != nil {
+			atomic.AddUint64(packetsFailed, 1)
+		}
+		return true
+	}
+	return false
+}
+
 func handlePacket(pkt packet.Packet) {
 	// A packet that already received a verdict - e.g. the default-drop after
 	// the verdict timeout while it waited in the queue - cannot be influenced
@@ -203,6 +217,15 @@ func handlePacket(pkt packet.Packet) {
 	// that a backlog drains instead of growing.
 	if pkt.VerdictSet() {
 		return
+	}
+
+	if control.LocalPauseActive() {
+		control.BeginPacketVerdict()
+		accepted := applyLocalPause(pkt, control.LocalPauseActive())
+		control.EndPacketVerdict()
+		if accepted {
+			return
+		}
 	}
 
 	// First, check for an existing connection.
@@ -478,6 +501,12 @@ func gatherDataHandler(conn *network.Connection, pkt packet.Packet) {
 	}
 }
 
+// The Linux redirect target only accepts UDP. A TCP decision must not
+// bypass filtering on the assumption that the local resolver will see it.
+func canRedirectDNS(pkt packet.Packet) bool {
+	return !requireEnabledFilters || pkt.Info().Protocol == packet.UDP
+}
+
 func filterHandler(conn *network.Connection, pkt packet.Packet) {
 	conn.SaveWhenFinished()
 
@@ -527,13 +556,14 @@ func filterHandler(conn *network.Connection, pkt packet.Packet) {
 		!(conn.Process().Pid == ownPID &&
 			conn.Entity.IPScope == netutils.LocalMulticast):
 
-		// Reroute rogue dns queries back to Portmaster.
-		conn.SetVerdict(network.VerdictRerouteToNameserver, "redirecting rogue dns query", "", nil)
-		conn.Internal = true
-		log.Tracer(pkt.Ctx()).Infof("filter: redirecting dns query %s to Portmaster", conn)
-
-		// Add to DNS request connections to attribute DNS request.
-		network.SaveDNSRequestConnection(conn, pkt)
+		if !canRedirectDNS(pkt) {
+			conn.Block("DNS transport not supported by the local resolver", noReasonOptionKey)
+		} else {
+			conn.SetVerdict(network.VerdictRerouteToNameserver, "redirecting rogue dns query", "", nil)
+			conn.Internal = true
+			log.Tracer(pkt.Ctx()).Infof("filter: redirecting dns query %s to Portmaster", conn)
+			network.SaveDNSRequestConnection(conn, pkt)
+		}
 
 		// End directly, as no other processing is necessary.
 		conn.StopFirewallHandler()
@@ -703,7 +733,13 @@ func inspectDNSPacket(conn *network.Connection, pkt packet.Packet) {
 	// Parse and block invalid packets.
 	err = dnsPacket.Unpack(pkt.Payload())
 	if err != nil {
+		control.BeginPacketVerdict()
+		if applyLocalPause(pkt, control.LocalPauseActive()) {
+			control.EndPacketVerdict()
+			return
+		}
 		err = pkt.PermanentBlock()
+		control.EndPacketVerdict()
 		if err != nil {
 			log.Errorf("filter: failed to block packet: %s", err)
 		}
@@ -925,6 +961,13 @@ func issueVerdictLockFree(conn *network.Connection, pkt packet.Packet, verdict n
 // applyVerdict applies the given verdict to the packet, but at least the
 // verdict of the given connection verdict state.
 func applyVerdict(pkt packet.Packet, verdict network.Verdict, state network.VerdictState) {
+	// Auch eine vor dem Zustandswechsel begonnene Prüfung darf während
+	// der bestätigten Pause keine neue dauerhafte Sperrmarke hinterlegen.
+	control.BeginPacketVerdict()
+	defer control.EndPacketVerdict()
+	if applyLocalPause(pkt, control.LocalPauseActive()) {
+		return
+	}
 	type permanentAcceptFinaler interface {
 		PermanentAcceptFinal() error
 	}
@@ -932,6 +975,10 @@ func applyVerdict(pkt packet.Packet, verdict network.Verdict, state network.Verd
 	// do not allow to circumvent decision: e.g. to ACCEPT packets from a DROP-ed connection
 	if verdict < state.Verdict {
 		verdict = state.Verdict
+	}
+	// This also covers a cached redirect, after the per-packet pause check.
+	if verdict == network.VerdictRerouteToNameserver && !canRedirectDNS(pkt) {
+		verdict = network.VerdictBlock
 	}
 
 	var err error

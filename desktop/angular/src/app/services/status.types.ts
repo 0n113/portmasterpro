@@ -1,4 +1,5 @@
 import { getEnumKey, Record, ReleaseLevel } from '@safing/portmaster-api';
+import { environment } from 'src/environments/environment';
 
 export interface CaptivePortal {
   URL: string;
@@ -173,6 +174,20 @@ export function GetModuleState(status: CoreStatus, moduleID: string, stateID: st
  */
 export interface ControlPauseStateData { 
     Interception: boolean;  // Whether Portmaster interception is paused
+    Disabled?:    boolean;  // Aus bis zum Einschalten oder Neustart des Dienstes
     SPN:          boolean;  // Always false: this build has no SPN
     TillTime:     string;   // When the pause will end (JSON date as string, has to be converted to Date)
+}
+
+export const nativeFirewallControl = 'useNativePause' in environment && environment.useNativePause === true;
+
+export function nativeResumeFailed(status: CoreStatus): boolean {
+  return nativeFirewallControl && !!GetModuleState(status, 'Control', 'control:error');
+}
+
+export function nativePauseLabel(data: ControlPauseStateData | null, resumeFailed: boolean): string {
+  if (!nativeFirewallControl) return '';
+  if (resumeFailed) return 'Firewall-Status unklar';
+  if (data?.Interception !== true) return '';
+  return data.Disabled === true ? 'Firewall aus' : 'Firewall pausiert';
 }

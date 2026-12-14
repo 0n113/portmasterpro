@@ -23,6 +23,13 @@ pub mod websocket;
 // The notification module manages system notifications from portmaster.
 mod notifications;
 
+#[cfg(target_os = "linux")]
+mod system_pause;
+
+pub(crate) fn requires_pause_approval() -> bool {
+    cfg!(target_os = "linux") && option_env!("LUKISAOS") == Some("1")
+}
+
 use crate::portapi::{
     client::PortAPI,
 };
@@ -190,6 +197,9 @@ impl<R: Runtime> PortmasterInterface<R> {
 
     /// Send Shutdown request to portmaster
     pub fn trigger_shutdown(&self) {
+        if requires_pause_approval() {
+            return;
+        }
         tauri::async_runtime::spawn(async move {
             let client = reqwest::Client::new();
             match client
@@ -207,7 +217,36 @@ impl<R: Runtime> PortmasterInterface<R> {
         });
     }
 
+    #[cfg(target_os = "linux")]
+    fn request_firewall(&self, action: system_pause::Action) {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+        let app = self.app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if !system_pause::request(action) {
+                app.dialog()
+                    .message("Die Anfrage wurde abgelehnt, abgebrochen oder ist fehlgeschlagen. Prüfe den Firewall-Status im Menü.")
+                    .title("Änderung nicht bestätigt")
+                    .kind(MessageDialogKind::Warning)
+                    .show(|_| {});
+            }
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_disable(&self) {
+        if requires_pause_approval() {
+            self.request_firewall(system_pause::Action::Disable);
+        }
+    }
+
     pub fn set_resume(&self) {
+        #[cfg(target_os = "linux")]
+        if requires_pause_approval() {
+            self.request_firewall(system_pause::Action::Resume);
+            return;
+        }
+
         tauri::async_runtime::spawn(async move {
             let client = reqwest::Client::new();
             match client
@@ -226,6 +265,15 @@ impl<R: Runtime> PortmasterInterface<R> {
     }
 
     pub fn set_pause(&self, duration_seconds: u64, spn_only: bool) {
+        #[cfg(target_os = "linux")]
+        if requires_pause_approval() {
+            if !spn_only {
+                self.request_firewall(system_pause::Action::Pause(duration_seconds));
+            }
+            // Never fall back to HTTP, even if authorization was canceled.
+            return;
+        }
+
         tauri::async_runtime::spawn(async move {
             let client = reqwest::Client::new();
             match client

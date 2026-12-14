@@ -59,7 +59,7 @@ func startAPIAuth() {
 }
 
 func apiAuthenticator(r *http.Request, s *http.Server) (token *api.AuthToken, err error) {
-	if configReady.IsSet() && devMode() {
+	if !api.LocalReadsOnly && configReady.IsSet() && devMode() {
 		return &api.AuthToken{
 			Read:  api.PermitSelf,
 			Write: api.PermitSelf,
@@ -118,6 +118,9 @@ func apiAuthenticator(r *http.Request, s *http.Server) (token *api.AuthToken, er
 		return nil, err
 	}
 
+	if api.LocalReadsOnly {
+		return &api.AuthToken{Read: api.PermitSelf, Write: api.NotSupported}, nil
+	}
 	return &api.AuthToken{
 		Read:  api.PermitSelf,
 		Write: api.PermitSelf,
@@ -125,6 +128,17 @@ func apiAuthenticator(r *http.Request, s *http.Server) (token *api.AuthToken, er
 }
 
 func authenticateAPIRequest(ctx context.Context, pktInfo *packet.Info) (retry bool, err error) {
+	// Go directly to the kernel-backed check. Do not use the process cache,
+	// an allowed-clients flag, the updates directory or WebView ancestry.
+	if api.LocalReadsOnly {
+		pid, _, lookupErr := process.GetPidOfConnection(ctx, pktInfo)
+		if lookupErr != nil || pid <= 1 {
+			return false, fmt.Errorf(deniedMsgUnidentified, api.ErrAPIAccessDeniedMessage)
+		}
+		holders, holderErr := lookupSocketHolders(pktInfo)
+		return verifyAPIHolders(pid, holders, holderErr, installedAPIClient)
+	}
+
 	// Get authenticated path.
 	authenticatedPath := module.instance.BinaryUpdates().GetMainDir()
 	if authenticatedPath == "" {
@@ -170,6 +184,19 @@ func authenticateAPIRequest(ctx context.Context, pktInfo *packet.Info) (retry bo
 			authenticatedPath,
 		)
 	}
+}
+
+func verifyAPIHolders(pid int, holders []int, lookupErr error, verify func(int) bool) (bool, error) {
+	if lookupErr == nil && pid > 1 && slices.Contains(holders, pid) {
+		for _, holder := range holders {
+			if holder <= 1 || !verify(holder) {
+				return false, fmt.Errorf("%wLocal API caller denied.", api.ErrAPIAccessDeniedMessage)
+			}
+		}
+		return false, nil
+	}
+	retry := errors.Is(lookupErr, state.ErrConnectionNotFound) || errors.Is(lookupErr, state.ErrPIDNotFound)
+	return retry, fmt.Errorf(deniedMsgUnidentified, api.ErrAPIAccessDeniedMessage)
 }
 
 // getAPIProcess and lookupSocketHolders are variables for testing.

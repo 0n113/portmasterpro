@@ -61,6 +61,8 @@ pub struct SystemStatus {
 pub struct PauseInfo {
     #[serde(rename = "Interception")]
     pub interception: bool,
+    #[serde(default, rename = "Disabled")]
+    pub disabled: bool,
     #[serde(rename = "SPN")]  
     pub spn: bool,
     #[serde(rename = "TillTime")]

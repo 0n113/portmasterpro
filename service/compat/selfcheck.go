@@ -12,6 +12,7 @@ import (
 
 	"github.com/safing/portmaster/base/log"
 	"github.com/safing/portmaster/base/rng"
+	"github.com/safing/portmaster/service/control"
 	"github.com/safing/portmaster/service/mgr"
 	"github.com/safing/portmaster/service/netenv"
 	"github.com/safing/portmaster/service/network/packet"
@@ -47,6 +48,26 @@ func selfcheck(ctx context.Context) (issue *systemIssue, err error) {
 	selfcheckLock.Lock()
 	defer selfcheckLock.Unlock()
 
+	return selfcheckWithFilter(ctx, control.LocalPauseActive, control.LocalFilterGeneration, checkIntegration)
+}
+
+func selfcheckWithFilter(ctx context.Context, paused func() bool, generation func() uint64,
+	check func(context.Context) (*systemIssue, error),
+) (*systemIssue, error) {
+	start := generation()
+	if paused() {
+		return nil, errSelfcheckSkipped
+	}
+	issue, err := check(ctx)
+	// Ein Prüfpaket kann während der Pause den Filter umgehen. Auch nach
+	// einem schnellen Wiedereinschalten wäre dieser Versuch nicht aussagekräftig.
+	if paused() || generation() != start {
+		return nil, errSelfcheckSkipped
+	}
+	return issue, err
+}
+
+func checkIntegration(ctx context.Context) (issue *systemIssue, err error) {
 	// Step 0: Check if self-check makes sense.
 	if !netenv.Online() {
 		return nil, fmt.Errorf("%w: device is offline or in limited network", errSelfcheckSkipped)

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/safing/portmaster/base/log"
@@ -57,8 +58,8 @@ func (d *Downloader) updateIndex(ctx context.Context) error {
 			break
 		}
 
-		log.Warningf("updates/%s: failed to update index from %q: %s", d.u.cfg.Name, url, err)
-		err = fmt.Errorf("update index file from %q: %w", url, err)
+		log.Warningf("updates/%s: failed to update index from %q: %s", d.u.cfg.Name, d.sourceName(url), err)
+		err = fmt.Errorf("update index file from %q: %w", d.sourceName(url), err)
 	}
 	if err != nil {
 		return fmt.Errorf("all index URLs failed, last error: %w", err)
@@ -67,7 +68,14 @@ func (d *Downloader) updateIndex(ctx context.Context) error {
 
 	// Write the index into a file.
 	indexFilepath := filepath.Join(d.u.cfg.DownloadDirectory, d.u.cfg.IndexFile)
-	err = os.WriteFile(indexFilepath, indexData, utils.PublicReadExecPermission.AsUnixPermission())
+	permission := utils.PublicReadExecPermission
+	if d.u.verifiedIntel {
+		permission = utils.PublicReadPermission
+	}
+	err = os.WriteFile(indexFilepath, indexData, permission.AsUnixPermission())
+	if err == nil && d.u.verifiedIntel {
+		err = utils.SetFilePermission(indexFilepath, permission)
+	}
 	if err != nil {
 		return fmt.Errorf("write index file: %w", err)
 	}
@@ -88,6 +96,9 @@ func (d *Downloader) getIndex(ctx context.Context, url string) (indexData []byte
 		return nil, nil, fmt.Errorf("parse index: %w", err)
 	}
 
+	if err := d.u.selectIntelResources(bundle); err != nil {
+		return nil, nil, err
+	}
 	return indexData, bundle, nil
 }
 
@@ -96,6 +107,22 @@ func (d *Downloader) gatherExistingFiles(dir string) error {
 	// Make sure map is initialized.
 	if d.existingFiles == nil {
 		d.existingFiles = make(map[string]string)
+	}
+
+	if d.u != nil && d.u.verifiedIntel {
+		if d.index == nil {
+			return ErrNotFound
+		}
+		// Nur die ausgewählten Dateien direkt prüfen. Alte Anhänge und
+		// Unterordner werden auch bei gleicher Prüfsumme nicht verwendet.
+		for _, file := range d.index.Artifacts {
+			path := filepath.Join(dir, file.Filename)
+			info, err := os.Lstat(path)
+			if err == nil && info.Mode().IsRegular() && CheckSHA256SumFile(path, file.SHA256) == nil {
+				d.existingFiles[file.SHA256] = path
+			}
+		}
+		return nil
 	}
 
 	// Walk directory, just log errors.
@@ -170,7 +197,7 @@ artifacts:
 				// Valid artifact found!
 				break artifactURLs
 			}
-			err = fmt.Errorf("update index file from %q: %w", url, err)
+			err = fmt.Errorf("download artifact from %q: %w", d.sourceName(url), err)
 		}
 		if err != nil {
 			return fmt.Errorf("all artifact URLs for %s failed, last error: %w", artifact.Filename, err)
@@ -238,7 +265,7 @@ func (d *Downloader) downloadData(ctx context.Context, url string) ([]byte, erro
 		if err == nil || attempt >= len(downloadRetryDelays) || !retryableDownloadError(ctx, err) {
 			return data, err
 		}
-		log.Debugf("updates/%s: download of %s failed, retrying: %s", d.name(), url, err)
+		log.Debugf("updates/%s: download of %s failed, retrying: %s", d.name(), d.sourceName(url), err)
 		select {
 		case <-time.After(downloadRetryDelays[attempt]):
 		case <-ctx.Done():
@@ -250,6 +277,9 @@ func (d *Downloader) downloadData(ctx context.Context, url string) ([]byte, erro
 // retryableDownloadError reports whether a download that failed with err may
 // succeed when tried again.
 func retryableDownloadError(ctx context.Context, err error) bool {
+	if errors.Is(err, errIntelOrigin) {
+		return false
+	}
 	if ctx.Err() != nil {
 		return false // Canceled by the caller.
 	}
@@ -277,6 +307,20 @@ func (d *Downloader) name() string {
 	return d.u.cfg.Name
 }
 
+// Der signierte Index legt keine zusätzlichen Downloadziele fest.
+// Nur die unmittelbar benötigten Dateien vom festen HTTPS-Ursprung zulassen.
+var (
+	intelOrigin    = regexp.MustCompile(`^https://updates\.safing\.io/(intel\.v3\.json|all/intel/(lists/[A-Za-z0-9][A-Za-z0-9._-]*\.dsdl?|geoip/[A-Za-z0-9][A-Za-z0-9._-]*\.mmdb(\.gz)?))$`)
+	errIntelOrigin = errors.New("unapproved Intel download location")
+)
+
+func (d *Downloader) sourceName(url string) string {
+	if d.u != nil && d.u.verifiedIntel {
+		return "Intel"
+	}
+	return url
+}
+
 // downloadOnce downloads the given URL once.
 func (d *Downloader) downloadOnce(ctx context.Context, url string) ([]byte, error) {
 	// Abort the download if it stalls. Without this, a connection on which
@@ -290,6 +334,21 @@ func (d *Downloader) downloadOnce(ctx context.Context, url string) ([]byte, erro
 	})
 	defer stallTimer.Stop()
 
+	client := &d.httpClient
+	if d.u != nil && d.u.verifiedIntel {
+		if !intelOrigin.MatchString(url) {
+			return nil, errIntelOrigin
+		}
+		// Die signierten Ziele liefern die Nutzdateien direkt. Keine Folgeanfrage,
+		// auch wenn die erste Antwort auf einen anderen Ursprung verweist.
+		client = &http.Client{
+			Transport: client.Transport,
+			Timeout:   client.Timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
 	// Setup request.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
@@ -299,8 +358,7 @@ func (d *Downloader) downloadOnce(ctx context.Context, url string) ([]byte, erro
 		req.Header.Set("User-Agent", UserAgent)
 	}
 
-	// Start request with shared http client.
-	resp, err := d.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		cause := context.Cause(ctx)
 		if errors.Is(cause, errDownloadStalled) {
@@ -311,6 +369,9 @@ func (d *Downloader) downloadOnce(ctx context.Context, url string) ([]byte, erro
 	defer func() { _ = resp.Body.Close() }()
 
 	// Check for HTTP status errors.
+	if d.u != nil && d.u.verifiedIntel && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, errIntelOrigin
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, &httpStatusError{code: resp.StatusCode, status: resp.Status}
 	}

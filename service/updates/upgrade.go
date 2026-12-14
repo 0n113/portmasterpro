@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -31,6 +32,10 @@ func (u *Updater) upgrade(downloader *Downloader, ignoreVersion bool) error {
 	u.indexLock.Lock()
 	defer u.indexLock.Unlock()
 
+	if err := u.selectIntelResources(downloader.index); err != nil {
+		return err
+	}
+
 	// Check if we should upgrade at all.
 	if !ignoreVersion && u.index != nil {
 		if err := u.index.ShouldUpgradeTo(downloader.index); err != nil {
@@ -53,8 +58,13 @@ func (u *Updater) upgrade(downloader *Downloader, ignoreVersion bool) error {
 			return fmt.Errorf("cannot upgrade: files of a failed upgrade in %s cannot be restored: %w", u.cfg.PurgeDirectory, err)
 		}
 		// The restored index is the active one now.
-		index, err := LoadIndex(filepath.Join(u.cfg.Directory, u.cfg.IndexFile), u.cfg.Platform, u.cfg.Verify)
-		if err == nil {
+		if u.verifiedIntel {
+			// Auch beim Wiederherstellen keinen defekten Bestand freigeben.
+			u.index, err = u.loadVerifiedIntelIndex()
+			if err != nil {
+				log.Warningf("updates/%s: restored Intel data unavailable: %s", u.cfg.Name, err)
+			}
+		} else if index, err := LoadIndex(filepath.Join(u.cfg.Directory, u.cfg.IndexFile), u.cfg.Platform, u.cfg.Verify); err == nil {
 			u.index = index
 		}
 	}
@@ -134,6 +144,9 @@ func (u *Updater) upgradeMoveFiles(downloader *Downloader) (installedFiles []str
 
 		// Move files.
 		for _, file := range files {
+			if !u.managedEntry(file) {
+				continue
+			}
 			// Check if file is ignored.
 			// An ignored file that a new file replaces is moved to the purge dir
 			// too, so that a rollback can restore it.
@@ -185,6 +198,18 @@ func (u *Updater) upgradeMoveFiles(downloader *Downloader) (installedFiles []str
 		}
 	}
 
+	if u.verifiedIntel {
+		// Beim Umbenennen entfällt die Prüfsumme des Kopiervorgangs.
+		// Vor dem Abschluss ist die Rückkehr zum alten Bestand noch möglich.
+		installed, err := u.loadVerifiedIntelIndex()
+		if err != nil {
+			return installedFiles, err
+		}
+		if !reflect.DeepEqual(installed, downloader.index) {
+			return installedFiles, errors.New("installed Intel index differs from downloaded index")
+		}
+	}
+
 	// Set new index on module.
 	u.index = downloader.index
 	log.Infof("updates/%s: update complete (v%s from %s)", u.cfg.Name, u.index.Version, u.index.Published)
@@ -210,7 +235,7 @@ func (u *Updater) moveFile(currentPath, newPath string, sha256sum string, filePe
 // On Windows, it gets PublicReadPermission like before, which grants the same
 // ACLs as PublicReadExecPermission there.
 func (u *Updater) moveInstalledFile(currentPath, newPath string) error {
-	return u.moveFileWithPermission(currentPath, newPath, "", utils.PublicReadPermission, !onWindows)
+	return u.moveFileWithPermission(currentPath, newPath, "", utils.PublicReadPermission, !onWindows && !u.verifiedIntel)
 }
 
 func (u *Updater) moveFileWithPermission(currentPath, newPath string, sha256sum string, filePermission utils.FSPermission, keepUnixMode bool) error {
@@ -276,7 +301,7 @@ func (u *Updater) recoverFromFailedUpgrade(installedFiles []string) error {
 		return err
 	}
 	files = slices.DeleteFunc(files, func(file os.DirEntry) bool {
-		return isUpgradeMarker(file.Name())
+		return isUpgradeMarker(file.Name()) || !u.managedEntry(file)
 	})
 
 	// Remember which files had an old counterpart.

@@ -64,7 +64,40 @@ what is allowed:
 and `.rpm` packages, core binaries for Linux and Windows, `SHA256SUMS.txt`. The installers replace
 an existing Portmaster installation (same service name and install directory).
 
-### Linux (Fedora, Debian, Ubuntu)
+### lukisaOS (Linux)
+
+Dieser Zweig enthält aufeinander abgestimmte Units für den mit `-tags=lukisaos`
+gebauten Kern. Der Startwächter bleibt bei einem Stopp aktiv. Nach einem Absturz
+fordert ihn systemd erneut an. Der reguläre Wiederanlauf stellt die Filterung wieder her.
+Das Systemabbild liefert die Programmupdates.
+
+**Grenzen der lokalen Schnittstellen.** Bei geschützten HTTP-Anfragen und
+beim Aufbau der Datenbank-WebSocket-Verbindung prüft die lokale API auf
+`127.0.0.1:817` die Identität des Programms. Die einzelnen Nachrichten der
+Verbindung sind auf Leseoperationen beschränkt. Andere Prozesse desselben
+Benutzerkontos können unter Umständen mitlesen. Wer in diesem Konto
+Programme ausführt, muss damit rechnen, dass diese den Verbindungsverlauf,
+Profile und Einstellungen einsehen können. Schreibzugriffe über die lokale API
+bleiben gesperrt.
+
+Pause, Ausschalten und manuelles Fortsetzen verlangen jeweils eine neue
+Administratorbestätigung über den Systembus. Während eine Anfrage bearbeitet
+wird, werden weitere abgewiesen. Auch ein anderes Programm der aktiven Sitzung
+kann einen Dialog auslösen und damit das manuelle Fortsetzen verzögern. Für eine
+Anfrage sind bis zu 90 Sekunden vorgesehen. Aktion und Dauer im Systemdialog
+prüfen, unerwartete Anfragen abbrechen und die eigene Aktion erneut aufrufen.
+Die Frist einer laufenden Pause endet auch bei offenem Dialog automatisch.
+
+Bei einem Teilfehler des Startwächters kann die Notregel auch lokale Verbindungen
+über die Loopback-Schnittstelle sperren. Für eine bewusste Wiederherstellung
+an der lokalen Konsole das Testgerät zuerst vom Netz trennen.
+Den Dienst stoppen und deaktivieren, dann den Dienst und den
+Startwächter maskieren. Erst danach im Gast `/usr/lib/portmaster/portmaster-core --recover-iptables`
+ausführen. Vor dem erneuten Netzanschluss den Schutz wiederherstellen.
+
+### Linux-Standardpakete (Fedora, Debian, Ubuntu)
+
+Die folgenden Angaben betreffen die veröffentlichten Standardpakete des Forks.
 
 ```bash
 sudo dnf install ./portmasterpro_0.3.4.x86_64.rpm   # Fedora

@@ -8,6 +8,7 @@ import { SfngDialogRef, SfngDialogService } from '@safing/ui';
 import { Button } from 'js-yaml-loader!../../../i18n/helptexts.yaml';
 import { Subject } from 'rxjs';
 import { debounceTime, tap } from 'rxjs/operators';
+import { nativeFirewallControl } from 'src/app/services/status.types';
 import { ActionIndicatorService } from '../../action-indicator';
 import { fadeInAnimation, fadeOutAnimation } from '../../animations';
 import { ExpertiseService } from '../../expertise/expertise.service';
@@ -37,6 +38,7 @@ export class GenericSettingComponent<S extends BaseSetting<any, any>> implements
   // Constants used in the template.
   //
 
+  readonly allowRestart = !nativeFirewallControl;
   readonly optionHint = ExternalOptionHint;
   readonly expertiseNames = ExpertiseLevel
   readonly expertise = ExpertiseLevelNumber;
@@ -520,6 +522,7 @@ export class GenericSettingComponent<S extends BaseSetting<any, any>> implements
 
   restartNow() {
     if (this._setting?.RequiresRestart) {
+      if (!this.allowRestart) return;
       this.dialog.confirm({
         header: 'Restart Portmaster',
         message: 'Do you want to restart the Portmaster now?',
@@ -552,6 +555,10 @@ export class GenericSettingComponent<S extends BaseSetting<any, any>> implements
     }
 
     if (this.uiReloadRequired) {
+      if (nativeFirewallControl) {
+        window.location.reload();
+        return;
+      }
       this.portapi.reloadUI()
         .pipe(
           tap(() => {

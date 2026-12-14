@@ -29,6 +29,12 @@ const obsoleteEntriesCutoffMargin = time.Minute
 // tryListUpdate wraps performUpdate but ensures the module's
 // error state is correctly set or resolved.
 func tryListUpdate(ctx context.Context) error {
+	// Nur ein tatsächlich durchgeführter Abgleich darf Warnungen aufheben.
+	if !updateInProgress.SetToIf(false, true) {
+		log.Debugf("intel/filterlists: upgrade already in progress")
+		return nil
+	}
+	defer updateInProgress.UnSet()
 	err := performUpdate(ctx)
 	if err != nil {
 		// Check if we are shutting down, as to not raise a false alarm.
@@ -63,16 +69,9 @@ func tryListUpdate(ctx context.Context) error {
 }
 
 func performUpdate(ctx context.Context) error {
-	if !updateInProgress.SetToIf(false, true) {
-		log.Debugf("intel/filterlists: upgrade already in progress")
-		return nil
-	}
-	defer updateInProgress.UnSet()
-
-	// First, update the list index.
-	err := updateListIndex()
-	if err != nil {
-		log.Warningf("intel/filterlists: failed update list index: %s", err)
+	// Keine neuen Nutzlisten mit einer veralteten Zuordnung aktivieren.
+	if err := updateListIndex(); err != nil {
+		return fmt.Errorf("failed to update list index: %w", err)
 	}
 
 	upgradables, err := getUpgradableFiles()
@@ -82,6 +81,9 @@ func performUpdate(ctx context.Context) error {
 	log.Debugf("intel/filterlists: resources to update: %v", upgradables)
 
 	if len(upgradables) == 0 {
+		if isLoaded() && module.indexUpdated.Swap(false) {
+			runListsUpdatedHooks()
+		}
 		log.Debugf("intel/filterlists: ignoring update, latest version is already used")
 		return nil
 	}
@@ -175,6 +177,7 @@ func performUpdate(ctx context.Context) error {
 	module.states.Clear()
 
 	// Apply the lists to the settings now, instead of on the next retry.
+	module.indexUpdated.Store(false)
 	runListsUpdatedHooks()
 	return nil
 }
@@ -237,6 +240,11 @@ func getUpgradableFiles() ([]*updates.Artifact, error) {
 			continue
 		}
 		updateOrder = append(updateOrder, file)
+	}
+
+	// Ohne brauchbare Listen lässt sich kein aktueller Stand bestätigen.
+	if len(updateOrder) == 0 {
+		return nil, errors.New("no usable filter list artifacts")
 	}
 
 	return resolveUpdateOrder(updateOrder, getCacheDatabaseVersionOrZero())

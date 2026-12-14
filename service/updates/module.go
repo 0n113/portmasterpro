@@ -172,6 +172,7 @@ type Updater struct {
 	EventResourcesUpdated *mgr.EventMgr[struct{}]
 
 	corruptedInstallation error
+	verifiedIntel         bool
 
 	isUpdateRunning *abool.AtomicBool
 	started         *abool.AtomicBool
@@ -183,10 +184,12 @@ type Updater struct {
 // New returns a new Updates module.
 func New(instance instance, name string, cfg Config) (*Updater, error) {
 	m := mgr.New(name)
+	verifiedIntel := requireVerifiedIntel(&cfg)
 	module := &Updater{
-		m:      m,
-		states: m.NewStateMgr(),
-		cfg:    cfg,
+		verifiedIntel: verifiedIntel,
+		m:             m,
+		states:        m.NewStateMgr(),
+		cfg:           cfg,
 
 		EventResourcesUpdated: mgr.NewEventMgr[struct{}](ResourceUpdateEvent, m),
 
@@ -229,6 +232,19 @@ func New(instance instance, name string, cfg Config) (*Updater, error) {
 		}
 	}
 
+	// Ein leerer aktiver Index lässt die automatische Reparatur anlaufen.
+	// Bis dahin dürfen lokal gefundene Dateien den signierten Bestand
+	// weder ergänzen noch ersetzen.
+	if module.verifiedIntel {
+		index, err := module.loadVerifiedIntelIndex()
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			log.Errorf("updates/%s: invalid Intel installation: %s", cfg.Name, err)
+			module.corruptedInstallation = err
+		}
+		module.index = index
+		return module, nil
+	}
+
 	// Load index.
 	index, err := LoadIndex(filepath.Join(cfg.Directory, cfg.IndexFile), cfg.Platform, cfg.Verify)
 	if err == nil {
@@ -258,6 +274,50 @@ func New(instance instance, name string, cfg Config) (*Updater, error) {
 
 	// Fall back to empty index.
 	return module, nil
+}
+
+// Ausführbare oder von weiteren Benutzern beschreibbare Altbestände bleiben
+// bis zur verifizierten Neuübernahme gesperrt. Keine Rechte beim Lesen ändern.
+func checkIntelDataFile(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o133 != 0 {
+		return errors.New("unsafe Intel data file permissions")
+	}
+	return nil
+}
+
+// Vor der ersten Verwendung, nach der Installation und beim Wiederherstellen
+// müssen die Signatur und sämtliche Prüfsummen des Intel-Bestands stimmen.
+func (u *Updater) loadVerifiedIntelIndex() (*Index, error) {
+	indexPath := filepath.Join(u.cfg.Directory, u.cfg.IndexFile)
+	if err := checkIntelDataFile(indexPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("invalid index: %w", err)
+	}
+	index, err := LoadIndex(indexPath, u.cfg.Platform, u.cfg.Verify)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("invalid index: %w", err)
+	}
+	if err := u.selectIntelResources(index); err != nil {
+		return nil, err
+	}
+	for _, artifact := range index.Artifacts {
+		if err := checkIntelDataFile(filepath.Join(u.cfg.Directory, artifact.Filename)); err != nil {
+			return nil, fmt.Errorf("invalid Intel artifact %s: %w", artifact.Filename, err)
+		}
+	}
+	if err := index.VerifyArtifacts(u.cfg.Directory); err != nil {
+		return nil, fmt.Errorf("invalid artifact: %w", err)
+	}
+	return index, nil
 }
 
 func (u *Updater) updateAndUpgrade(w *mgr.WorkerCtx, indexURLs []string, ignoreVersion, forceApply bool) (err error) { //nolint:maintidx
@@ -295,6 +355,9 @@ func (u *Updater) updateAndUpgrade(w *mgr.WorkerCtx, indexURLs []string, ignoreV
 		downloader.index, err = LoadIndex(filepath.Join(u.cfg.DownloadDirectory, u.cfg.IndexFile), u.cfg.Platform, u.cfg.Verify)
 		if err != nil {
 			return fmt.Errorf("load previously downloaded index file: %w", err)
+		}
+		if err := u.selectIntelResources(downloader.index); err != nil {
+			return err
 		}
 	}
 
@@ -647,20 +710,13 @@ func (u *Updater) GetMainDir() string {
 
 // GetIndex returns a copy of the index.
 func (u *Updater) GetIndex() (*Index, error) {
-	// Copy Artifacts.
-	artifacts, err := u.GetFiles()
-	if err != nil {
-		return nil, err
-	}
-
 	u.indexLock.Lock()
 	defer u.indexLock.Unlock()
 
-	// Check if any index is active.
-	if u.index == nil {
-		return nil, ErrNotFound
+	artifacts, err := u.getFilesLocked()
+	if err != nil {
+		return nil, err
 	}
-
 	return &Index{
 		Name:       u.index.Name,
 		Version:    u.index.Version,
@@ -674,7 +730,10 @@ func (u *Updater) GetIndex() (*Index, error) {
 func (u *Updater) GetFiles() ([]*Artifact, error) {
 	u.indexLock.Lock()
 	defer u.indexLock.Unlock()
+	return u.getFilesLocked()
+}
 
+func (u *Updater) getFilesLocked() ([]*Artifact, error) {
 	// Check if any index is active.
 	if u.index == nil {
 		return nil, ErrNotFound
@@ -689,7 +748,11 @@ func (u *Updater) GetFiles() ([]*Artifact, error) {
 			// Platforms are usually pre-filtered, but just to be sure.
 		default:
 			// Artifact matches!
-			export = append(export, artifact.export(u.cfg.Directory, u.index.versionNum))
+			file, err := u.exportLocked(artifact)
+			if err != nil {
+				return nil, err
+			}
+			export = append(export, file)
 		}
 	}
 
@@ -720,11 +783,28 @@ func (u *Updater) GetFile(name string) (*Artifact, error) {
 			// Platforms are usually pre-filtered, but just to be sure.
 		default:
 			// Artifact matches!
-			return artifact.export(u.cfg.Directory, u.index.versionNum), nil
+			return u.exportLocked(artifact)
 		}
 	}
 
 	return nil, ErrNotFound
+}
+
+// Eine Änderung nach dem Start sperrt den Bestand bis zum nächsten
+// geprüften Update. Die Reparatur kann dieselbe Version erneut einspielen.
+func (u *Updater) exportLocked(artifact *Artifact) (*Artifact, error) {
+	file := artifact.export(u.cfg.Directory, u.index.versionNum)
+	if u.verifiedIntel {
+		err := checkIntelDataFile(file.Path())
+		if err == nil {
+			err = CheckSHA256SumFile(file.Path(), file.SHA256)
+		}
+		if err != nil {
+			u.index = nil
+			return nil, fmt.Errorf("invalid Intel artifact %s: %w", file.Filename, err)
+		}
+	}
+	return file, nil
 }
 
 // Stop stops the module.

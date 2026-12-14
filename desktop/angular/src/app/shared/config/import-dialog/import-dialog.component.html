@@ -37,7 +37,7 @@
       <label class="text-primary" for="allowUnknown">Allow replacing an existing profile</label>
     </div>
 
-    <div class="flex flex-row gap-2" *ngIf="result?.restartRequired">
+    <div class="flex flex-row gap-2" *ngIf="allowRestart && result?.restartRequired">
       <input type="checkbox" id="restart" [(ngModel)]="triggerRestart" />
       <label class="text-primary" for="restart">Automatically restart Portmaster after a successfull import</label>
     </div>

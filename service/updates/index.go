@@ -44,11 +44,12 @@ type Artifact struct {
 
 	localFile  string
 	versionNum *semver.Version
+	dataOnly   bool // Intel-Ressourcen bleiben auch bei Plattformbindung reine Daten.
 }
 
 // GetFileMode returns the required filesystem permission for the artifact.
 func (a *Artifact) GetFileMode() utils.FSPermission {
-	if a.Platform == currentPlatform {
+	if a.Platform == currentPlatform && !a.dataOnly {
 		return utils.PublicReadExecPermission
 	}
 
@@ -100,6 +101,7 @@ func (a *Artifact) export(dir string, indexVersion *semver.Version) *Artifact {
 		Version:    a.Version,
 		localFile:  filepath.Join(dir, a.Filename),
 		versionNum: a.versionNum,
+		dataOnly:   a.dataOnly,
 	}
 
 	// Make sure we have a version number.
@@ -231,6 +233,9 @@ func (index *Index) init(platform string) error {
 	// Filter artifacts by platform.
 	filtered := make([]*Artifact, 0)
 	for _, a := range index.Artifacts {
+		if a == nil {
+			return errors.New("null artifact in index")
+		}
 		if a.Platform == "" || a.Platform == platform {
 			filtered = append(filtered, a)
 		}

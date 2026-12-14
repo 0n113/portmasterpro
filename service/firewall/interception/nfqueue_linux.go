@@ -1,6 +1,7 @@
 package interception
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -36,6 +37,9 @@ var (
 
 	isRunning      atomic.Bool
 	shutdownSignal = make(chan struct{})
+	// Serialize changes to queue ownership, including a failed handover.
+	queueLifecycle sync.Mutex
+	guardRetry     bool // protected by queueLifecycle
 
 	// iptablesLock serializes the multi-step iptables sequences of activation,
 	// deactivation and jump rule maintenance against each other.
@@ -197,9 +201,33 @@ func init() {
 		"mangle POSTROUTING -j PORTMASTER-ENFORCE",
 	}
 
+	if keepBootGuard {
+		v4rules = append(v4rules, enforceDNSRedirect("127.0.0.17")...)
+		v6rules = append(v6rules, enforceDNSRedirect("::1")...)
+	}
+
 	// Reverse because we'd like to insert in a loop
 	_ = sort.Reverse(sort.StringSlice(v4once)) // silence vet (sort is used just like in the docs)
 	_ = sort.Reverse(sort.StringSlice(v6once)) // silence vet (sort is used just like in the docs)
+}
+
+// A flow opened during a pause may already have a NAT decision. If its
+// reset failed, enforce the actual destination after OUTPUT DNAT. Restrict
+// this to original DNS requests carrying the redirect verdict. Replies
+// and the one-packet accept verdict during a pause do not match.
+func enforceDNSRedirect(resolver string) []string {
+	match := fmt.Sprintf("mangle PORTMASTER-ENFORCE -m mark --mark %d -m conntrack --ctdir ORIGINAL --ctorigdstport 53", nfq.MarkRerouteNS)
+	return []string{
+		match + " -o lo -p udp -d " + resolver + " --dport 53 -j RETURN",
+		match + " -j DROP",
+	}
+}
+
+func interceptIPv6() bool {
+	if keepBootGuard {
+		return !kernelIPv6Disabled()
+	}
+	return netenv.IPv6Enabled()
 }
 
 func activateNfqueueFirewall() error {
@@ -212,20 +240,24 @@ func activateNfqueueFirewall() error {
 		if err := activateBootGuardLocked(); err != nil {
 			return err
 		}
-	}
-	if err := activateIPTables(iptables.ProtocolIPv4, v4rules, v4once, v4chains, false); err != nil {
-		return err
-	}
-
-	if keepBootGuard || netenv.IPv6Enabled() {
-		if err := activateIPTables(iptables.ProtocolIPv6, v6rules, v6once, v6chains, false); err != nil {
+		log.Infof("interception: lukisaOS will re-arm the boot guard when the core stops")
+		if err := prepareAndLink(guardFamilies(), false); err != nil {
 			return err
 		}
-	}
-
-	// The Portmaster rules are in place, the boot guard is not needed anymore.
-	if !keepBootGuard && removeBootGuard() {
-		log.Infof("interception: removed the boot guard, the firewall rules are in place")
+	} else {
+		if err := activateIPTables(iptables.ProtocolIPv4, v4rules, v4once, v4chains, false); err != nil {
+			return err
+		}
+		if interceptIPv6() {
+			if err := activateIPTables(iptables.ProtocolIPv6, v6rules, v6once, v6chains, false); err != nil {
+				return err
+			}
+		}
+		if removed, err := removeBootGuard(); err != nil {
+			log.Warningf("interception: could not fully remove boot guard: %s", err)
+		} else if removed {
+			log.Infof("interception: removed the boot guard, the firewall rules are in place")
+		}
 	}
 
 	if err := nfq.InitNFCT(); err != nil {
@@ -234,7 +266,9 @@ func activateNfqueueFirewall() error {
 	// Remove stale conntrack entries carrying Portmaster marks.
 	// This is required to prevent conflicts with existing entries if Portmaster was not cleanly stopped,
 	// and to ensure a clean state on firewall activation.
-	_ = nfq.DeleteAllMarkedConnection()
+	if err := nfq.DeleteMarkedAtHandover(interceptIPv6(), false); err != nil && keepBootGuard {
+		return fmt.Errorf("interception: alte Verbindungsmarken beim Start: %w", err)
+	}
 
 	// Force re-evaluation of connections that bypassed Portmaster while it was
 	// stopped or paused. Without this, DNAT rules (SPN, Split-Tunneling) would
@@ -244,13 +278,15 @@ func activateNfqueueFirewall() error {
 	// NOTE: This will disconnect all existing non-loopback connections with mark=0!
 	//
 	// TODO: normally, this is only necessary when DNAT-based routing features are active (e.g. SPN, Split-Tunneling)
-	_ = nfq.DeleteUnmarkedConnections()
+	if err := nfq.DeleteUnmarkedAtStart(interceptIPv6()); err != nil && keepBootGuard {
+		return fmt.Errorf("interception: unmarkierte Verbindungen beim Start: %w", err)
+	}
 
 	return nil
 }
 
 // DeactivateNfqueueFirewall drops portmaster related IP tables rules.
-// Any errors encountered accumulated into a *multierror.Error.
+// Reports cleanup errors, including partial boot guard removal.
 func DeactivateNfqueueFirewall() error {
 	return deactivateNfqueueFirewall(false)
 }
@@ -259,15 +295,6 @@ func deactivateNfqueueFirewall(maintainGuard bool) error {
 	iptablesLock.Lock()
 	defer iptablesLock.Unlock()
 
-	// Only explicit recovery may release both protections. Also called
-	// during cleanup of a partially failed start.
-	if maintainGuard {
-		if err := activateBootGuardLocked(); err != nil {
-			nfq.TeardownNFCT()
-			return err // Retain the core rules if the handover failed.
-		}
-	}
-
 	// IPv4
 	var result *multierror.Error
 	if err := deactivateIPTables(iptables.ProtocolIPv4, v4once, v4chains); err != nil {
@@ -275,19 +302,36 @@ func deactivateNfqueueFirewall(maintainGuard bool) error {
 	}
 
 	// IPv6
-	if keepBootGuard || netenv.IPv6Enabled() {
+	if interceptIPv6() {
 		if err := deactivateIPTables(iptables.ProtocolIPv6, v6once, v6chains); err != nil {
 			result = multierror.Append(result, err)
 		}
 	}
 
 	if !maintainGuard {
-		removeBootGuard()
+		if _, err := removeBootGuard(); err != nil {
+			result = multierror.Append(result, err)
+		}
+		if keepBootGuard {
+			for _, protocol := range guardFamilies() {
+				if err := setGuardFallback(protocol, false); err != nil {
+					result = multierror.Append(result, err)
+				}
+			}
+		}
 	}
 
-	_ = nfq.DeleteAllMarkedConnection()
+	if err := nfq.DeleteMarkedAtHandover(interceptIPv6(), true); err != nil && keepBootGuard {
+		result = multierror.Append(result, fmt.Errorf("interception: alte Verbindungsmarken beim Abbau: %w", err))
+	}
 	nfq.TeardownNFCT()
 
+	if keepBootGuard && !maintainGuard && result != nil {
+		// The recovery CLI strips some message strings from multierror.
+		// Already absent guards are handled at the lookups. Report actual
+		// failed operations, even when one tool returned a similar message.
+		return errors.Join(result.Errors...)
+	}
 	return result.ErrorOrNil()
 }
 
@@ -301,7 +345,12 @@ func activateIPTables(protocol iptables.Protocol, rules, once, chains []string, 
 	// temporarily. Complete any partially installed chain in place.
 	appendRule := tbls.Append
 	if preserve {
-		appendRule = tbls.AppendUnique
+		// Appending a missing exception behind the final DROP would leave it ineffective.
+		position := make(map[string]int)
+		appendRule = func(table, chain string, spec ...string) error {
+			position[chain]++
+			return tbls.InsertUnique(table, chain, position[chain], spec...)
+		}
 	}
 	for _, chain := range chains {
 		splittedRule := strings.Split(chain, " ")
@@ -314,6 +363,8 @@ func activateIPTables(protocol iptables.Protocol, rules, once, chains []string, 
 				if err := tbls.NewChain(splittedRule[0], splittedRule[1]); err != nil {
 					return err
 				}
+			} else if err := repairGuardChain(tbls, splittedRule[1], rules); err != nil {
+				return err
 			}
 			continue
 		}
@@ -332,6 +383,18 @@ func activateIPTables(protocol iptables.Protocol, rules, once, chains []string, 
 	for _, rule := range once {
 		splittedRule := strings.Split(rule, " ")
 
+		if preserve {
+			if err := ensureGuardJump(tbls, splittedRule); err != nil {
+				return err
+			}
+			continue
+		}
+		if keepBootGuard {
+			if err := prepareCoreJump(tbls, splittedRule, false); err != nil {
+				return err
+			}
+			continue
+		}
 		err := tbls.InsertUnique(splittedRule[0], splittedRule[1], 1, splittedRule[2:]...)
 		if err != nil {
 			return err
@@ -364,7 +427,7 @@ func ensureJumpRulesAtTop() (reinsertedRules []string, err error) {
 		return nil, err
 	}
 
-	if keepBootGuard || netenv.IPv6Enabled() {
+	if interceptIPv6() {
 		v6ReinsertedRules, err := reinsertDisplacedRules(iptables.ProtocolIPv6, v6once)
 		if err != nil {
 			return nil, err
@@ -404,7 +467,10 @@ func reinsertDisplacedRules(protocol iptables.Protocol, once []string) (reinsert
 			firstRule = rules[1]
 		}
 		// check if the first rule of the chain is the portmaster rule
-		if !strings.HasSuffix(firstRule, pmChainName) {
+		if keepBootGuard && table == "filter" && strings.Contains(firstRule, "PORTMASTER-BOOT-") {
+			return nil, fmt.Errorf("guard still active on %s", chain)
+		}
+		if firstRule != "-A "+chain+" -j "+pmChainName {
 			rulesToUpdate = append(rulesToUpdate, onceRule)
 		}
 	}
@@ -461,23 +527,39 @@ func deactivateIPTables(protocol iptables.Protocol, rules, chains []string) erro
 
 	for _, rule := range rules {
 		splittedRule := strings.Split(rule, " ")
-		ok, err := tbls.Exists(splittedRule[0], splittedRule[1], splittedRule[2:]...)
+		table, chain, spec := splittedRule[0], splittedRule[1], splittedRule[2:]
+		exists, err := cleanupTargetExists(tbls, table, splittedRule[3])
+		if err != nil {
+			multierr = multierror.Append(multierr, err)
+			continue
+		}
+		if !exists {
+			continue
+		}
+		if keepBootGuard {
+			if err := errors.Join(deleteRuleCopies(tbls, table, chain, temporaryJump(spec)), deleteRuleCopies(tbls, table, chain, spec)); err != nil {
+				multierr = multierror.Append(multierr, err)
+			}
+			continue
+		}
+		ok, err := tbls.Exists(table, chain, spec...)
 		if err != nil {
 			multierr = multierror.Append(multierr, err)
 		}
 		if ok {
-			if err = tbls.Delete(splittedRule[0], splittedRule[1], splittedRule[2:]...); err != nil {
+			if err = tbls.Delete(table, chain, spec...); err != nil {
 				multierr = multierror.Append(multierr, err)
 			}
 		}
 	}
 
+	if multierr != nil {
+		return multierr // Do not flush chains whose hooks may still be linked.
+	}
+
 	for _, chain := range chains {
 		splittedRule := strings.Split(chain, " ")
-		if err = tbls.ClearChain(splittedRule[0], splittedRule[1]); err != nil {
-			multierr = multierror.Append(multierr, err)
-		}
-		if err = tbls.DeleteChain(splittedRule[0], splittedRule[1]); err != nil {
+		if err = tbls.ClearAndDeleteChain(splittedRule[0], splittedRule[1]); err != nil {
 			multierr = multierror.Append(multierr, err)
 		}
 	}
@@ -487,9 +569,16 @@ func deactivateIPTables(protocol iptables.Protocol, rules, chains []string) erro
 
 // StartNfqueueInterception starts the nfqueue interception.
 func StartNfqueueInterception(packets chan<- packet.Packet) (err error) {
+	queueLifecycle.Lock()
+	defer queueLifecycle.Unlock()
 	if !isRunning.CompareAndSwap(false, true) {
+		if guardRetry {
+			// A partial start whose cleanup failed may still own queues.
+			return errGuardHandover
+		}
 		return nil // already running
 	}
+	guardRetry = false
 
 	// Reset shutdown signal
 	shutdownSignal = make(chan struct{})
@@ -512,7 +601,7 @@ func StartNfqueueInterception(packets chan<- packet.Packet) (err error) {
 		return fmt.Errorf("nfqueue(IPv4, forward): %w", err)
 	}
 
-	if keepBootGuard || netenv.IPv6Enabled() {
+	if interceptIPv6() {
 		out6Queue, err = nfq.New(17060, true)
 		if err != nil {
 			return fmt.Errorf("nfqueue(IPv6, out): %w", err)
@@ -540,10 +629,11 @@ func StartNfqueueInterception(packets chan<- packet.Packet) (err error) {
 		// Leave the guard in place on every initialization error. A concurrent
 		// stop must not lose the guard it just installed.
 		iptablesLock.Lock()
-		if isRunning.Load() {
-			removeBootGuard()
-		}
+		err = releaseGuardLocked()
 		iptablesLock.Unlock()
+		if err != nil {
+			return fmt.Errorf("interception: could not hand over to core: %w", err)
+		}
 	}
 
 	// Safety check: ensure Portmaster's iptables jump rules remain at the top of their chains.
@@ -608,8 +698,21 @@ func maintainRuleOrder(w *mgr.WorkerCtx, delays []time.Duration, interval time.D
 
 // StopNfqueueInterception stops the nfqueue interception.
 func StopNfqueueInterception() error {
+	queueLifecycle.Lock()
+	defer queueLifecycle.Unlock()
 	if !isRunning.CompareAndSwap(true, false) {
 		return nil // not running
+	}
+
+	// Cover local and forwarded traffic in both families before the first
+	// queue goes away. On failure retain the handler, queues and core rules.
+	if keepBootGuard {
+		if err := ActivateBootGuard(); err != nil {
+			guardRetry = true
+			isRunning.Store(true)
+			return fmt.Errorf("%w: %w", errGuardHandover, err)
+		}
+		guardRetry = false
 	}
 
 	// Signal shutdown to packet handler

@@ -123,7 +123,7 @@ type Profile struct {
 	filterListsSet    bool
 	filterListIDs     []string
 	// filterListsPending is set if the filter lists of the profile could not
-	// be resolved, because the filter list index is not available yet.
+	// be resolved until a usable index is available.
 	filterListsPending  atomic.Bool
 	splitTunUsagePolicy endpoints.Endpoints
 
@@ -198,18 +198,7 @@ func (profile *Profile) parseConfig() error {
 	profile.filterListsSet = false
 	profile.filterListsPending.Store(false)
 	if ok {
-		profile.filterListIDs, err = filterlists.ResolveListIDs(list)
-		switch {
-		case errors.Is(err, updates.ErrNotFound):
-			// The filter list index is not downloaded yet, e.g. on the first
-			// start. The profile is reloaded once it is there.
-			log.Debugf("profiles: filter list index not available yet for %s", profile.ScopedID())
-			profile.filterListsPending.Store(true)
-		case err != nil:
-			log.Warningf("profiles: failed to resolve filter list IDs: %s", err)
-		default:
-			profile.filterListsSet = true
-		}
+		profile.applyFilterLists(filterlists.ResolveListIDs(list))
 	}
 
 	list, ok = profile.configPerspective.GetAsStringArray(CfgOptionSplitTunUsagePolicyKey)
@@ -222,6 +211,22 @@ func (profile *Profile) parseConfig() error {
 	}
 
 	return lastErr
+}
+
+func (profile *Profile) applyFilterLists(ids []string, err error) {
+	// Auch ein beschädigter oder vorübergehend unlesbarer Index kann repariert werden.
+	profile.filterListsSet = err == nil
+	profile.filterListsPending.Store(err != nil)
+	if err != nil {
+		profile.filterListIDs = nil
+		if errors.Is(err, updates.ErrNotFound) {
+			log.Debug("profiles: filter list index not available yet")
+		} else {
+			log.Warning("profiles: failed to resolve filter list IDs")
+		}
+		return
+	}
+	profile.filterListIDs = ids
 }
 
 // New returns a new Profile.

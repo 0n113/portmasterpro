@@ -4,7 +4,7 @@ import { PortapiService } from '@safing/portmaster-api';
 import { SfngDialogService } from '@safing/ui';
 import { BehaviorSubject, merge, of } from 'rxjs';
 import { catchError, debounceTime, distinctUntilChanged, map, skip, switchMap, tap, timeout } from 'rxjs/operators';
-import { UIStateService } from 'src/app/services';
+import { UIStateService, nativeFirewallControl } from 'src/app/services';
 import { ActionIndicatorService } from '../action-indicator';
 import { ExitScreenComponent } from './exit-screen';
 import { INTEGRATION_SERVICE } from 'src/app/integration';
@@ -80,6 +80,7 @@ export class ExitService {
 
         if (connected && restartInProgress) {
           restartInProgress = false;
+          if (nativeFirewallControl) return;
           this.portapi.reloadUI()
             .pipe(
               tap(() => {
@@ -93,11 +94,13 @@ export class ExitService {
         }
       })
 
-    window.addEventListener('beforeunload', () => {
-      // best effort. may not work all the time depending on
-      // the current websocket buffer state
-      this.portapi.bridgeAPI('ui/reload', 'POST').subscribe();
-    })
+    if (!nativeFirewallControl) {
+      window.addEventListener('beforeunload', () => {
+        // best effort. may not work all the time depending on
+        // the current websocket buffer state
+        this.portapi.bridgeAPI('ui/reload', 'POST').subscribe();
+      })
+    }
 
     this.integration.onExitRequest(() => {
       this.stateService.uiState()
@@ -122,6 +125,7 @@ export class ExitService {
   }
 
   shutdownPortmaster() {
+    if (nativeFirewallControl) return;
     this.dialog.confirm({
       canCancel: true,
       header: 'Shutting Down Portmaster',

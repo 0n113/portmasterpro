@@ -5,10 +5,21 @@ import { PortapiService, RetryableOpts } from '@safing/portmaster-api';
 import { BehaviorSubject, Observable, combineLatest, defer, throwError } from 'rxjs';
 import { map, share, toArray } from 'rxjs/operators';
 import { environment } from 'src/environments/environment';
+import { nativeFirewallControl } from './status.types';
 import { ActionIndicatorService } from '../shared/action-indicator';
 import { Action, ActionHandler, NetqueryAction, Notification, NotificationState, NotificationType, OpenPageAction, OpenProfileAction, OpenSettingAction, OpenURLAction, PageIDs, WebhookAction } from './notifications.types';
 import { VirtualNotification } from './virtual-notification';
 import { INTEGRATION_SERVICE } from '../integration';
+
+function blockedWebhook(action: Action): boolean {
+  if (!nativeFirewallControl || action.Type !== 'call-webhook') return false;
+
+  // Eine leere Methode würde unten je nach Inhalt POST oder PUT auslösen.
+  const payload = action.Payload;
+  return payload?.Method !== 'GET' || (payload.Payload !== undefined && payload.Payload !== null)
+    || typeof payload.URL !== 'string' || !payload.URL
+    || /^(?:control\/|core\/(?:shutdown|restart)(?:[?#]|$))/.test(payload.URL);
+}
 
 @Injectable({
   providedIn: 'root'
@@ -83,6 +94,10 @@ export class NotificationsService {
         })
       },
       "call-webhook": (a: WebhookAction) => {
+        // Auch ältere Benachrichtigungen dürfen die Firewall nicht per HTTP steuern.
+        if (blockedWebhook(a)) {
+          return Promise.reject('Diese Aktion ist hier nicht verfügbar.');
+        }
         let method = a.Payload.Method;
         if (method === '') {
           if (a.Payload.Payload !== undefined && a.Payload.Payload !== null) {
@@ -149,7 +164,12 @@ export class NotificationsService {
     this.new$ = this.watchAll().pipe(
       src => this.injectVirtual(src),
       map(msgs => {
-        return msgs.filter(msg => msg.State === NotificationState.Active || !msg.State)
+        const active = msgs.filter(msg => msg.State === NotificationState.Active || !msg.State);
+        if (!nativeFirewallControl) return active;
+        return active.map(msg => {
+          if (!msg.AvailableActions?.some(blockedWebhook)) return msg;
+          return { ...msg, AvailableActions: msg.AvailableActions.filter(action => !blockedWebhook(action)) };
+        });
       }),
       share({ connector: () => new BehaviorSubject<Notification<any>[]>([]) })
     );
@@ -271,6 +291,9 @@ export class NotificationsService {
       try {
         await this.performAction(action);
 
+        // Auch ein erlaubtes GET darf im Lesemodus keine Schreibbestätigung auslösen.
+        if (nativeFirewallControl && action.Type === 'call-webhook') return;
+
         // finally, if there's an action ID, mark the notification as resolved.
         if (!!action.ID) {
           payload.SelectedActionID = action.ID;
@@ -289,7 +312,6 @@ export class NotificationsService {
     if (!!action.Type) {
       const handler = this.actionHandler[action.Type] as (a: Action) => Promise<any>;
       if (!!handler) {
-        console.log(action);
         await handler(action);
       } else {
         this.actionIndicator.error('Internal Error', 'Cannot handle action type ' + action.Type)

@@ -126,7 +126,7 @@ func startDatabaseWebsocketAPI(w http.ResponseWriter, r *http.Request) {
 	wsConn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		errMsg := fmt.Sprintf("could not upgrade: %s", err)
-		log.Error(errMsg)
+		log.Error("api: websocket upgrade failed")
 		http.Error(w, errMsg, http.StatusBadRequest)
 		return
 	}
@@ -152,7 +152,7 @@ func startDatabaseWebsocketAPI(w http.ResponseWriter, r *http.Request) {
 	module.mgr.Go("database api handler", newDBAPI.handler)
 	module.mgr.Go("database api writer", newDBAPI.writer)
 
-	log.Tracer(r.Context()).Infof("api request: init websocket %s %s", r.RemoteAddr, r.RequestURI)
+	log.Tracer(r.Context()).Info("api: websocket initialized")
 }
 
 // queueMessage queues a message for sending to the client.
@@ -202,7 +202,6 @@ func (api *DatabaseWebsocketAPI) writer(ctx *mgr.WorkerCtx) error {
 			return nil
 		}
 
-		// log.Tracef("api: sending %s", string(*msg))
 		// Set a deadline for every single write, so that a peer that stopped
 		// reading cannot block the writer (and everything feeding the send
 		// queue) forever. After a write timeout the connection is corrupt and
@@ -235,9 +234,9 @@ func (api *DatabaseWebsocketAPI) shutdown(err error) error {
 			websocket.CloseGoingAway,
 			websocket.CloseAbnormalClosure,
 		) {
-			log.Infof("api: websocket connection to %s closed", api.conn.RemoteAddr())
+			log.Info("api: websocket connection closed")
 		} else {
-			log.Warningf("api: websocket connection error with %s: %s", api.conn.RemoteAddr(), err)
+			log.Warning("api: websocket connection error")
 		}
 	}
 
@@ -301,6 +300,15 @@ func (api *DatabaseAPI) Handle(msg []byte) {
 	if len(parts) != 3 {
 		api.send(nil, dbMsgTypeError, "bad request: malformed message", nil)
 		return
+	}
+
+	if LocalReadsOnly {
+		switch string(parts[1]) {
+		case "get", "query", "sub", "qsub":
+		default:
+			api.send(parts[0], dbMsgTypeError, "read-only API", nil)
+			return
+		}
 	}
 
 	switch string(parts[1]) {

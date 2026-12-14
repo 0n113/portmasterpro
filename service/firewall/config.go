@@ -36,8 +36,25 @@ var (
 	filterForwarded               config.BoolOption
 )
 
+// Lokaler und weitergeleiteter Verkehr unterliegen derselben Pausenregel.
+// Auch ältere Konfigurationen und Profile dürfen keinen Filter abschalten.
+func registerFilterSwitch(option *config.Option) (config.BoolOption, error) {
+	if requireEnabledFilters {
+		option.Description = "Unter lukisaOS ist eine zeitlich begrenzte Pause mit Administratorbestätigung möglich."
+		option.PossibleValues = []config.PossibleValue{{Name: "Ein", Value: true}}
+	}
+	if err := config.Register(option); err != nil {
+		return nil, err
+	}
+	if requireEnabledFilters {
+		return func() bool { return true }, nil
+	}
+	return config.Concurrent.GetAsBool(option.Key, true), nil
+}
+
 func registerConfig() error {
-	err := config.Register(&config.Option{
+	var err error
+	filterEnabled, err = registerFilterSwitch(&config.Option{
 		Name:           "Enable Privacy Filter",
 		Key:            CfgOptionEnableFilterKey,
 		Description:    "Enable the Privacy Filter. If turned off, all privacy filter protections are fully disabled on this device. Not meant to be disabled in production - only turn off for testing.",
@@ -52,7 +69,6 @@ func registerConfig() error {
 	if err != nil {
 		return err
 	}
-	filterEnabled = config.Concurrent.GetAsBool(CfgOptionEnableFilterKey, true)
 
 	err = config.Register(&config.Option{
 		Name:           "Permanent Verdicts",
@@ -90,7 +106,7 @@ func registerConfig() error {
 	}
 	dnsQueryInterception = config.Concurrent.GetAsBool(CfgOptionDNSQueryInterceptionKey, true)
 
-	err = config.Register(&config.Option{
+	filterForwarded, err = registerFilterSwitch(&config.Option{
 		Name:           "Filter Forwarded Traffic",
 		Key:            CfgOptionFilterForwardedKey,
 		Description:    "Filter the connections that this device forwards for virtual machines, containers or other devices (Linux). They are handled by the app \"Forwarded Traffic\", with its settings. When off, forwarded traffic is allowed without filtering.",
@@ -105,7 +121,6 @@ func registerConfig() error {
 	if err != nil {
 		return err
 	}
-	filterForwarded = config.Concurrent.GetAsBool(CfgOptionFilterForwardedKey, true)
 
 	err = config.Register(&config.Option{
 		Name:           "Prompt Desktop Notifications",
