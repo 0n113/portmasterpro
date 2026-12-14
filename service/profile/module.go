@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 
 	"github.com/safing/portmaster/base/config"
@@ -112,8 +113,11 @@ func start() error {
 	// applied by the retry of the global config profile, up to 15s later,
 	// and connections in between are not checked against the lists.
 	filterlists.OnListsUpdated(func() {
+		// Bei einem globalen Fehler wiederholt der Manager denselben Worker.
+		// Die Einzelprofile nur einmal je Listenereignis neu laden.
+		var reload sync.Once
 		module.mgr.Go("apply updated filter lists", func(w *mgr.WorkerCtx) error {
-			reloadProfilesWithResolvedFilterLists()
+			reload.Do(reloadProfilesWithResolvedFilterLists)
 			return updateGlobalConfigProfile(w.Ctx())
 		})
 	})
