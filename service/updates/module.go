@@ -276,10 +276,30 @@ func New(instance instance, name string, cfg Config) (*Updater, error) {
 	return module, nil
 }
 
+// Ausführbare oder von weiteren Benutzern beschreibbare Altbestände bleiben
+// bis zur verifizierten Neuübernahme gesperrt. Keine Rechte beim Lesen ändern.
+func checkIntelDataFile(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o133 != 0 {
+		return errors.New("unsafe Intel data file permissions")
+	}
+	return nil
+}
+
 // Vor der ersten Verwendung, nach der Installation und beim Wiederherstellen
 // müssen die Signatur und sämtliche Prüfsummen des Intel-Bestands stimmen.
 func (u *Updater) loadVerifiedIntelIndex() (*Index, error) {
-	index, err := LoadIndex(filepath.Join(u.cfg.Directory, u.cfg.IndexFile), u.cfg.Platform, u.cfg.Verify)
+	indexPath := filepath.Join(u.cfg.Directory, u.cfg.IndexFile)
+	if err := checkIntelDataFile(indexPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("invalid index: %w", err)
+	}
+	index, err := LoadIndex(indexPath, u.cfg.Platform, u.cfg.Verify)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNotFound
 	}
@@ -288,6 +308,11 @@ func (u *Updater) loadVerifiedIntelIndex() (*Index, error) {
 	}
 	if err := u.selectIntelResources(index); err != nil {
 		return nil, err
+	}
+	for _, artifact := range index.Artifacts {
+		if err := checkIntelDataFile(filepath.Join(u.cfg.Directory, artifact.Filename)); err != nil {
+			return nil, fmt.Errorf("invalid Intel artifact %s: %w", artifact.Filename, err)
+		}
 	}
 	if err := index.VerifyArtifacts(u.cfg.Directory); err != nil {
 		return nil, fmt.Errorf("invalid artifact: %w", err)
@@ -770,7 +795,11 @@ func (u *Updater) GetFile(name string) (*Artifact, error) {
 func (u *Updater) exportLocked(artifact *Artifact) (*Artifact, error) {
 	file := artifact.export(u.cfg.Directory, u.index.versionNum)
 	if u.verifiedIntel {
-		if err := CheckSHA256SumFile(file.Path(), file.SHA256); err != nil {
+		err := checkIntelDataFile(file.Path())
+		if err == nil {
+			err = CheckSHA256SumFile(file.Path(), file.SHA256)
+		}
+		if err != nil {
 			u.index = nil
 			return nil, fmt.Errorf("invalid Intel artifact %s: %w", file.Filename, err)
 		}
