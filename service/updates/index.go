@@ -233,6 +233,9 @@ func (index *Index) init(platform string) error {
 	// Filter artifacts by platform.
 	filtered := make([]*Artifact, 0)
 	for _, a := range index.Artifacts {
+		if a == nil {
+			return errors.New("null artifact in index")
+		}
 		if a.Platform == "" || a.Platform == platform {
 			filtered = append(filtered, a)
 		}
