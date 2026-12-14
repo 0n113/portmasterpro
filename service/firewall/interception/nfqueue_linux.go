@@ -202,6 +202,13 @@ func init() {
 	_ = sort.Reverse(sort.StringSlice(v6once)) // silence vet (sort is used just like in the docs)
 }
 
+func interceptIPv6() bool {
+	if keepBootGuard {
+		return !kernelIPv6Disabled()
+	}
+	return netenv.IPv6Enabled()
+}
+
 func activateNfqueueFirewall() error {
 	iptablesLock.Lock()
 	defer iptablesLock.Unlock()
@@ -212,12 +219,13 @@ func activateNfqueueFirewall() error {
 		if err := activateBootGuardLocked(); err != nil {
 			return err
 		}
+		log.Infof("interception: lukisaOS will re-arm the boot guard when the core stops")
 	}
 	if err := activateIPTables(iptables.ProtocolIPv4, v4rules, v4once, v4chains, false); err != nil {
 		return err
 	}
 
-	if keepBootGuard || netenv.IPv6Enabled() {
+	if interceptIPv6() {
 		if err := activateIPTables(iptables.ProtocolIPv6, v6rules, v6once, v6chains, false); err != nil {
 			return err
 		}
@@ -275,7 +283,7 @@ func deactivateNfqueueFirewall(maintainGuard bool) error {
 	}
 
 	// IPv6
-	if keepBootGuard || netenv.IPv6Enabled() {
+	if interceptIPv6() {
 		if err := deactivateIPTables(iptables.ProtocolIPv6, v6once, v6chains); err != nil {
 			result = multierror.Append(result, err)
 		}
@@ -283,6 +291,13 @@ func deactivateNfqueueFirewall(maintainGuard bool) error {
 
 	if !maintainGuard {
 		removeBootGuard()
+		if keepBootGuard {
+			for _, protocol := range guardFamilies() {
+				if err := setGuardFallback(protocol, false); err != nil {
+					result = multierror.Append(result, err)
+				}
+			}
+		}
 	}
 
 	_ = nfq.DeleteAllMarkedConnection()
@@ -301,7 +316,12 @@ func activateIPTables(protocol iptables.Protocol, rules, once, chains []string, 
 	// temporarily. Complete any partially installed chain in place.
 	appendRule := tbls.Append
 	if preserve {
-		appendRule = tbls.AppendUnique
+		// Appending a missing exception behind the final DROP would leave it ineffective.
+		position := make(map[string]int)
+		appendRule = func(table, chain string, spec ...string) error {
+			position[chain]++
+			return tbls.InsertUnique(table, chain, position[chain], spec...)
+		}
 	}
 	for _, chain := range chains {
 		splittedRule := strings.Split(chain, " ")
@@ -332,6 +352,12 @@ func activateIPTables(protocol iptables.Protocol, rules, once, chains []string, 
 	for _, rule := range once {
 		splittedRule := strings.Split(rule, " ")
 
+		if preserve {
+			if err := ensureGuardJump(tbls, splittedRule); err != nil {
+				return err
+			}
+			continue
+		}
 		err := tbls.InsertUnique(splittedRule[0], splittedRule[1], 1, splittedRule[2:]...)
 		if err != nil {
 			return err
@@ -364,7 +390,7 @@ func ensureJumpRulesAtTop() (reinsertedRules []string, err error) {
 		return nil, err
 	}
 
-	if keepBootGuard || netenv.IPv6Enabled() {
+	if interceptIPv6() {
 		v6ReinsertedRules, err := reinsertDisplacedRules(iptables.ProtocolIPv6, v6once)
 		if err != nil {
 			return nil, err
@@ -512,7 +538,7 @@ func StartNfqueueInterception(packets chan<- packet.Packet) (err error) {
 		return fmt.Errorf("nfqueue(IPv4, forward): %w", err)
 	}
 
-	if keepBootGuard || netenv.IPv6Enabled() {
+	if interceptIPv6() {
 		out6Queue, err = nfq.New(17060, true)
 		if err != nil {
 			return fmt.Errorf("nfqueue(IPv6, out): %w", err)

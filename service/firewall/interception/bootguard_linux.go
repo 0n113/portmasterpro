@@ -1,7 +1,9 @@
 package interception
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -75,27 +77,103 @@ func ActivateBootGuard() error {
 	return activateBootGuardLocked()
 }
 
+// A missing address at early boot does not mean the kernel lacks IPv6.
+// Only an explicit kernel disable setting can waive IPv6 on lukisaOS.
+var readIPv6Disable = func() ([]byte, error) { return os.ReadFile("/sys/module/ipv6/parameters/disable") }
+
+func kernelIPv6Disabled() bool {
+	value, err := readIPv6Disable()
+	return err == nil && strings.TrimSpace(string(value)) == "1"
+}
+
+func guardFamilies() []iptables.Protocol {
+	if keepBootGuard && kernelIPv6Disabled() {
+		return []iptables.Protocol{iptables.ProtocolIPv4}
+	}
+	return []iptables.Protocol{iptables.ProtocolIPv4, iptables.ProtocolIPv6}
+}
+
 // The caller holds iptablesLock for the entire handover.
 func activateBootGuardLocked() error {
-	err := activateIPTables(iptables.ProtocolIPv4, bootGuardV4Rules, bootGuardOnce, bootGuardV4Chains, keepBootGuard)
-	if err != nil {
-		return fmt.Errorf("boot guard (IPv4): %w", err)
-	}
-
-	err = activateIPTables(iptables.ProtocolIPv6, bootGuardV6Rules, bootGuardOnce, bootGuardV6Chains, keepBootGuard)
-	if err != nil {
-		if keepBootGuard {
-			return fmt.Errorf("boot guard (IPv6): %w", err)
+	var result error
+	for _, protocol := range guardFamilies() {
+		rules, chains, name := bootGuardV4Rules, bootGuardV4Chains, "IPv4"
+		if protocol == iptables.ProtocolIPv6 {
+			rules, chains, name = bootGuardV6Rules, bootGuardV6Chains, "IPv6"
 		}
-		log.Warningf("interception: boot guard not set for IPv6: %s", err)
+		err := activateIPTables(protocol, rules, bootGuardOnce, chains, keepBootGuard)
+		if !keepBootGuard {
+			if err != nil && protocol == iptables.ProtocolIPv4 {
+				return fmt.Errorf("boot guard (IPv4): %w", err)
+			}
+			if err != nil {
+				log.Warningf("interception: boot guard not set for IPv6: %s", err)
+			}
+			continue
+		}
+		// Cover a partial install where the hook does not point at the guard yet.
+		// Never suppress the original failure or skip the other address family.
+		if err = errors.Join(err, setGuardFallback(protocol, err != nil)); err != nil {
+			result = errors.Join(result, fmt.Errorf("boot guard (%s): %w", name, err))
+		}
 	}
-	return nil
+	return result
+}
+
+// Never remove an unlabelled DROP that may belong to another application.
+var guardFallback = []string{"-m", "comment", "--comment", "PORTMASTER-BOOT-FALLBACK", "-j", "DROP"}
+
+func setGuardFallback(protocol iptables.Protocol, enabled bool) error {
+	tbls, err := iptables.NewWithProtocol(protocol)
+	if err != nil {
+		return err
+	}
+	var result error
+	for _, rule := range bootGuardOnce {
+		fields := strings.Fields(rule)
+		if enabled {
+			err = tbls.InsertUnique(fields[0], fields[1], 1, guardFallback...)
+		} else {
+			err = tbls.DeleteIfExists(fields[0], fields[1], guardFallback...)
+		}
+		result = errors.Join(result, err)
+	}
+	return result
+}
+
+func ensureGuardJump(tbls *iptables.IPTables, fields []string) error {
+	table, chain, spec := fields[0], fields[1], fields[2:]
+	rules, err := tbls.List(table, chain)
+	if err != nil {
+		return err
+	}
+	wanted := "-A " + chain + " " + strings.Join(spec, " ")
+	// Skip the policy line and match the entire, unconditional jump.
+	for _, line := range rules {
+		if strings.HasPrefix(line, "-A ") {
+			if line == wanted {
+				return nil
+			}
+			break
+		}
+	}
+	if slices.Contains(rules, wanted) {
+		// Protect the move. Removal by rule number could delete someone else's
+		// rule if another manager changes the chain concurrently.
+		if err = tbls.InsertUnique(table, chain, 1, guardFallback...); err != nil {
+			return err
+		}
+		if err = tbls.Delete(table, chain, spec...); err != nil {
+			return err
+		}
+	}
+	return tbls.Insert(table, chain, 1, spec...)
 }
 
 // removeBootGuard removes the boot guard rules, if there are any, and
 // reports whether it found them. The caller must hold iptablesLock.
 func removeBootGuard() (removed bool) {
-	for _, protocol := range []iptables.Protocol{iptables.ProtocolIPv4, iptables.ProtocolIPv6} {
+	for _, protocol := range guardFamilies() {
 		tbls, err := iptables.NewWithProtocol(protocol)
 		if err != nil {
 			continue
