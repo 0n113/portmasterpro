@@ -184,10 +184,54 @@ func TestLukisaOSIntelCacheSelection(t *testing.T) {
 
 func TestLukisaOSIntelInvalidSelection(t *testing.T) {
 	t.Parallel()
-	for _, names := range [][]string{testIntelOther, {"base.dsdl", "base.dsdl"}} {
+	for _, names := range [][]string{testIntelOther, slices.Concat(testIntelAllowed, []string{intelTestFile})} {
 		cfg, _ := intelSelectionFixture(t, "alt", names)
 		u, err := New(nil, "TEST", cfg)
 		require.NoError(t, err)
 		requireIntelUnavailable(t, u)
 	}
+}
+
+func TestLukisaOSIntelIncompleteSet(t *testing.T) {
+	t.Parallel()
+	for n, name := range testIntelAllowed {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			names := slices.Delete(slices.Clone(testIntelAllowed), n, n+1)
+			cfg, _ := intelSelectionFixture(t, "alt", slices.Concat(names, testIntelOther))
+			u, err := New(nil, "TEST", cfg)
+			require.NoError(t, err)
+			requireIntelUnavailable(t, u)
+		})
+	}
+}
+
+func TestLukisaOSIntelPartialUpgrade(t *testing.T) {
+	t.Parallel()
+	cfg, signed, _ := intelFixture(t)
+	idx, err := ParseIndex(signed, currentPlatform, cfg.Verify)
+	require.NoError(t, err)
+	key, trust := newSigningKey(t, "TEST-Teilbestand")
+	cfg.Verify = trust
+	full, err := idx.Export(key, nil)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.Directory, cfg.IndexFile), full, 0o600))
+	u, err := New(nil, "TEST", cfg)
+	require.NoError(t, err)
+	before := snapshotDir(t, cfg.Directory)
+	// Eine neuere, korrekt signierte Einzeldatei darf beim Offline-Update
+	// auch mit erzwungener Versionsübernahme den vollständigen Satz nicht ersetzen.
+	idx.Version = "1.2.4"
+	idx.Artifacts = slices.DeleteFunc(idx.Artifacts, func(a *Artifact) bool { return a.Filename != "urgent.dsdl" })
+	require.Len(t, idx.Artifacts, 1)
+	partial, err := idx.Export(key, nil)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.DownloadDirectory, cfg.IndexFile), partial, 0o600))
+	require.Error(t, u.ForceUpdate())
+	compareSnapshots(t, before, snapshotDir(t, cfg.Directory))
+	require.False(t, u.hasUpgradeMarker())
+	active, err := u.GetIndex()
+	require.NoError(t, err)
+	require.Equal(t, "1.2.3", active.Version)
+	require.Len(t, active.Artifacts, len(testIntelAllowed))
 }

@@ -4,17 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 )
 
 // Die Ausnahme für automatische Intel-Updates umfasst die von
 // Filterlisten und GeoIP verwendeten Dateinamen.
+var intelResourceNames = [...]string{"base.dsdl", "intermediate.dsdl", "urgent.dsdl", "index.dsd", "geoipv4.mmdb", "geoipv6.mmdb"}
+
 func intelResourceName(name string) bool {
-	switch name {
-	case "base.dsdl", "intermediate.dsdl", "urgent.dsdl", "index.dsd", "geoipv4.mmdb", "geoipv6.mmdb":
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(intelResourceNames[:], name)
 }
 
 // Erst nach der Signaturprüfung auswählen. Der signierte Index bleibt
@@ -26,7 +24,7 @@ func (u *Updater) selectIntelResources(index *Index) error {
 	if index == nil {
 		return ErrNotFound
 	}
-	selected := make([]*Artifact, 0, 6)
+	selected := make([]*Artifact, 0, len(intelResourceNames))
 	seen := make(map[string]bool)
 	for _, file := range index.Artifacts {
 		if !intelResourceName(file.Filename) || (file.Platform != "" && file.Platform != u.cfg.Platform) {
@@ -39,8 +37,10 @@ func (u *Updater) selectIntelResources(index *Index) error {
 		file.dataOnly = true
 		selected = append(selected, file)
 	}
-	if len(selected) == 0 {
-		return errors.New("no usable Intel resources")
+	// Jeder Name ist zugelassen und eindeutig. Nur der vollständige
+	// Satz darf den bisherigen Bestand ersetzen.
+	if len(selected) != len(intelResourceNames) {
+		return errors.New("incomplete Intel resource set")
 	}
 	index.Artifacts = selected
 	return nil

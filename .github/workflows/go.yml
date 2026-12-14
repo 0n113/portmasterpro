@@ -87,6 +87,7 @@ jobs:
                     LukisaOSLocation LukisaOSPortalPort LukisaOSBroadcastsDisabled \
                     LukisaOSIntelDownloadSelection LukisaOSIntelLocalSelection LukisaOSIntelCacheSelection \
                     LukisaOSIntelInvalidSelection LukisaOSIntelOrigin LukisaOSIntelOrdinaryDownload \
+                    LukisaOSIntelIncompleteSet LukisaOSIntelPartialUpgrade LukisaOSIntelPermissions \
                     ListIndexRefresh ListUpdateCandidates \
                     LukisaOSColdRecovery LukisaOSColdRecoveryErrors LukisaOSPauseFinalOwner \
                     LukisaOSNoImplicitApproval LukisaOSPauseSlowReset LukisaOSPauseExpiredDuringReset \

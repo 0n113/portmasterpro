@@ -15,11 +15,18 @@ import (
 
 const intelTestFile = "base.dsdl"
 
+func writeIntelTestSet(t *testing.T, dir string) {
+	t.Helper()
+	for _, name := range testIntelAllowed {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("TEST-"+name), 0o600))
+	}
+}
+
 func intelFixture(t *testing.T) (cfg Config, signed, unsigned []byte) {
 	t.Helper()
 	key, trust := newSigningKey(t, "TEST-Intel")
 	cfg = Config{Name: configure.DefaultIntelIndexName, Directory: t.TempDir(), DownloadDirectory: t.TempDir(), PurgeDirectory: t.TempDir(), IndexFile: "index.json", Verify: trust, AutoCheck: true, AutoDownload: true, AutoApply: true}
-	require.NoError(t, os.WriteFile(filepath.Join(cfg.Directory, intelTestFile), []byte("TEST-Daten"), 0o600))
+	writeIntelTestSet(t, cfg.Directory)
 	index, err := GenerateIndexFromDir(cfg.Directory, IndexScanConfig{Name: cfg.Name, Version: "1.2.3"})
 	require.NoError(t, err)
 	index.Published = time.Now().Add(-time.Minute)
@@ -86,7 +93,7 @@ func TestLukisaOSIntelRepair(t *testing.T) {
 	requireIntelUnavailable(t, u)
 	// Die automatische Reparatur darf dieselbe signierte Version neu installieren.
 	require.NoError(t, os.WriteFile(filepath.Join(cfg.DownloadDirectory, cfg.IndexFile), signed, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(cfg.DownloadDirectory, intelTestFile), []byte("TEST-Daten"), 0o600))
+	writeIntelTestSet(t, cfg.DownloadDirectory)
 	require.NoError(t, u.m.Do("TEST", u.updateCheckWorker))
 	require.False(t, u.missingResources())
 	f, err := u.GetFile(intelTestFile)
@@ -94,7 +101,7 @@ func TestLukisaOSIntelRepair(t *testing.T) {
 	require.NoError(t, CheckSHA256SumFile(f.Path(), f.SHA256))
 	idx, err := u.GetIndex()
 	require.NoError(t, err)
-	require.Len(t, idx.Artifacts, 1)
+	require.Len(t, idx.Artifacts, len(testIntelAllowed))
 }
 
 func TestLukisaOSIntelChangedFile(t *testing.T) {
@@ -133,7 +140,7 @@ func TestLukisaOSIntelRollback(t *testing.T) {
 			u, err := New(nil, "TEST", cfg)
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filepath.Join(cfg.DownloadDirectory, cfg.IndexFile), signed, 0o600))
-			require.NoError(t, os.WriteFile(filepath.Join(cfg.DownloadDirectory, intelTestFile), []byte("TEST-Daten"), 0o600))
+			writeIntelTestSet(t, cfg.DownloadDirectory)
 			idx, err := LoadIndex(filepath.Join(cfg.DownloadDirectory, cfg.IndexFile), cfg.Platform, cfg.Verify)
 			require.NoError(t, err)
 			require.NoError(t, idx.VerifyArtifacts(cfg.DownloadDirectory))

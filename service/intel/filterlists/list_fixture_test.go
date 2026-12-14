@@ -71,9 +71,12 @@ func (i *testListInstance) install(t *testing.T, version string, data []byte, li
 		Name: cfg.Name, Version: version, Published: time.Now().Add(-time.Minute),
 		Artifacts: []*updates.Artifact{{Filename: listIndexFilePath, SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}},
 	}
-	names := [...]string{baseListFilePath, intermediateListFilePath, urgentListFilePath}
-	for n, v := range listVersions {
-		name := names[n]
+	names := [...]string{baseListFilePath, intermediateListFilePath, urgentListFilePath, "geoipv4.mmdb", "geoipv6.mmdb"}
+	for n, name := range names {
+		v := version
+		if n < len(listVersions) {
+			v = listVersions[n]
+		}
 		content := []byte("TEST-" + name)
 		require.NoError(t, os.WriteFile(filepath.Join(cfg.Directory, name), content, 0o600))
 		index.Artifacts = append(index.Artifacts, &updates.Artifact{

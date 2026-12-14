@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/safing/portmaster/service/mgr"
+	"github.com/safing/portmaster/service/updates"
 )
 
 //nolint:paralleltest // Die Prüfung nutzt den gemeinsamen Modulstatus und Cache.
@@ -31,7 +32,8 @@ func TestListUpdateCandidates(t *testing.T) {
 		require.Equal(t, warning.Type, states[0].Type)
 	}
 	t.Run("AlleDateienFehlen", func(t *testing.T) {
-		i.install(t, current, data)
+		// Vor der ersten erfolgreichen Übernahme ist kein Index aktiv.
+		i.updater = &updates.Updater{}
 		module.states.Add(warning)
 		assert.Error(t, tryListUpdate(t.Context()))
 		checkWarning(t)
@@ -49,7 +51,7 @@ func TestListUpdateCandidates(t *testing.T) {
 		require.Empty(t, module.states.Export().States)
 	})
 	t.Run("EinGueltigerKandidat", func(t *testing.T) {
-		i.install(t, current, data, "TEST", "3.0.0")
+		i.install(t, current, data, "TEST", "3.0.0", "TEST")
 		files, err := getUpgradableFiles()
 		require.NoError(t, err)
 		require.Len(t, files, 1)
