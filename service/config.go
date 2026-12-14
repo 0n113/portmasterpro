@@ -132,10 +132,10 @@ func MakeUpdateConfigs(svcCfg *ServiceConfig) (binaryUpdateConfig, intelUpdateCo
 			DownloadDirectory: filepath.Join(svcCfg.DataDir, "download_binaries"),
 			PurgeDirectory:    filepath.Join(svcCfg.BinDir, "upgrade_obsolete_binaries"),
 			Ignore:            []string{"uninstall.exe"}, // "databases", "intel" and "config.json" not needed here since they are not in the bin dir.
-			IndexURLs:         svcCfg.BinariesIndexURLs,  // May be changed by config during instance startup.
+			ReadOnly:          true,
 			IndexFile:         "index.json",
 			Verify:            svcCfg.VerifyBinaryUpdates,
-			AutoCheck:         false, // portmasterpro: upstream binary updates are opt-in; may be changed by config during instance startup.
+			AutoCheck:         false,
 			AutoDownload:      false,
 			AutoApply:         false,
 			NeedsRestart:      true,
@@ -162,31 +162,16 @@ func MakeUpdateConfigs(svcCfg *ServiceConfig) (binaryUpdateConfig, intelUpdateCo
 			Directory:         svcCfg.BinDir,
 			DownloadDirectory: filepath.Join(svcCfg.DataDir, "download_binaries"),
 			PurgeDirectory:    filepath.Join(svcCfg.DataDir, "upgrade_obsolete_binaries"),
-			Ignore:            []string{},               // "databases", "intel" and "config.json" not needed here since they are not in the bin dir.
-			IndexURLs:         svcCfg.BinariesIndexURLs, // May be changed by config during instance startup.
+			Ignore:            []string{}, // "databases", "intel" and "config.json" not needed here since they are not in the bin dir.
+			ReadOnly:          true,
 			IndexFile:         "index.json",
 			Verify:            svcCfg.VerifyBinaryUpdates,
-			AutoCheck:         false, // portmasterpro: upstream binary updates are opt-in; may be changed by config during instance startup.
+			AutoCheck:         false,
 			AutoDownload:      false,
 			AutoApply:         false,
 			NeedsRestart:      true,
 			Notify:            true,
 		}
-		if binPath, err := getCurrentBinaryPath(); err == nil {
-			binaryUpdateConfig.PostUpgradeCommands = []updates.UpdateCommandConfig{
-				// Restore SELinux context for the new core binary after upgrade
-				// (`restorecon /usr/lib/portmaster/portmaster-core`)
-				{
-					Command:              "restorecon",
-					Args:                 []string{binPath},
-					TriggerArtifactFName: binPath,
-					FailOnError:          false, // Ignore error: 'restorecon' may not be available on a non-SELinux systems.
-				},
-			}
-		} else {
-			return nil, nil, fmt.Errorf("failed to get current binary path: %w", err)
-		}
-
 		intelUpdateConfig = &updates.Config{
 			Name:              configure.DefaultIntelIndexName,
 			Directory:         filepath.Join(svcCfg.DataDir, "intel"),

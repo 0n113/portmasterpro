@@ -15,7 +15,7 @@ import (
 
 var UpdateCmd = &cobra.Command{
 	Use:   "update",
-	Short: "Force an update of all components.",
+	Short: "Force an update of intelligence data.",
 	RunE:  update,
 }
 
@@ -32,37 +32,20 @@ func update(cmd *cobra.Command, args []string) error {
 	_ = log.Start(SvcConfig.LogLevel, SvcConfig.LogToStdout, SvcConfig.LogDir)
 	defer log.Shutdown()
 
-	// Create updaters.
+	// Software updates are managed by the system image.
 	instance := &updateDummyInstance{}
-	binaryUpdateConfig, intelUpdateConfig, err := service.MakeUpdateConfigs(SvcConfig)
+	_, intelUpdateConfig, err := service.MakeUpdateConfigs(SvcConfig)
 	if err != nil {
 		return fmt.Errorf("init updater config: %w", err)
-	}
-	binaryUpdates, err := updates.New(instance, "Binary Updater", *binaryUpdateConfig)
-	if err != nil {
-		return fmt.Errorf("configure binary updates: %w", err)
 	}
 	intelUpdates, err := updates.New(instance, "Intel Updater", *intelUpdateConfig)
 	if err != nil {
 		return fmt.Errorf("configure intel updates: %w", err)
 	}
 
-	// Force update all.
-	binErr := binaryUpdates.ForceUpdate()
-	if binErr != nil {
-		slog.Error("binary update failed", "err", binErr)
-	}
-	intelErr := intelUpdates.ForceUpdate()
-	if intelErr != nil {
-		slog.Error("intel update failed", "err", intelErr)
-	}
-
-	// Return error.
-	if binErr != nil {
-		return fmt.Errorf("binary update failed: %w", binErr)
-	}
-	if intelErr != nil {
-		return fmt.Errorf("intel update failed: %w", intelErr)
+	if err := intelUpdates.ForceUpdate(); err != nil {
+		slog.Error("intel update failed", "err", err)
+		return fmt.Errorf("intel update failed: %w", err)
 	}
 	return nil
 }

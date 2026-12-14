@@ -73,7 +73,7 @@ func startServer() {
 	}
 
 	// Configure server.
-	server.Addr = listenAddressConfig()
+	server.Addr = ListenAddress()
 	server.Handler = &mainHandler{
 		// TODO: mainMux should not be modified anymore.
 		mux: mainMux,
@@ -377,6 +377,6 @@ func isAllowedAPIHost(host string) bool {
 	case strings.EqualFold(hostname, "localhost"):
 		return true
 	}
-	listenHost, _, err := net.SplitHostPort(listenAddressConfig())
+	listenHost, _, err := net.SplitHostPort(ListenAddress())
 	return err == nil && listenHost != "" && strings.EqualFold(hostname, listenHost)
 }

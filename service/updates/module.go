@@ -96,6 +96,9 @@ type Config struct {
 	// Platform defines the platform to download artifacts for. Defaults to current platform.
 	Platform string
 
+	// ReadOnly keeps the local artifact index available for image-managed files
+	// without downloading, replacing or restoring them.
+	ReadOnly bool
 	// AutoCheck defines that new indexes may be downloaded automatically without outside trigger.
 	AutoCheck bool
 	// AutoDownload defines that updates may be downloaded automatically without outside trigger.
@@ -198,10 +201,17 @@ func New(instance instance, name string, cfg Config) (*Updater, error) {
 		return nil, fmt.Errorf("config is invalid: %w", err)
 	}
 
-	// Make sure main dir exists.
-	err := utils.EnsureDirectory(module.cfg.Directory, utils.PublicReadExecPermission)
-	if err != nil {
-		return nil, fmt.Errorf("create update target directory: %s", module.cfg.DownloadDirectory)
+	// Do not change permissions on an image-managed directory.
+	if cfg.ReadOnly {
+		dir, err := os.Stat(cfg.Directory)
+		if err != nil {
+			return nil, fmt.Errorf("read installation directory: %w", err)
+		}
+		if !dir.IsDir() {
+			return nil, errors.New("expected installation directory")
+		}
+	} else if err := utils.EnsureDirectory(cfg.Directory, utils.PublicReadExecPermission); err != nil {
+		return nil, fmt.Errorf("create update target directory: %w", err)
 	}
 
 	// Create Workers.
@@ -210,7 +220,7 @@ func New(instance instance, name string, cfg Config) (*Updater, error) {
 
 	// Restore the installed version, if an upgrade was not committed. Its
 	// index is loaded below.
-	if module.hasUpgradeMarker() {
+	if !cfg.ReadOnly && module.hasUpgradeMarker() {
 		err := module.recoverFromFailedUpgrade(nil)
 		if err != nil {
 			log.Errorf("updates/%s: failed to restore files of a failed upgrade from %s: %s", cfg.Name, cfg.PurgeDirectory, err)
@@ -251,6 +261,11 @@ func New(instance instance, name string, cfg Config) (*Updater, error) {
 }
 
 func (u *Updater) updateAndUpgrade(w *mgr.WorkerCtx, indexURLs []string, ignoreVersion, forceApply bool) (err error) { //nolint:maintidx
+	// This also covers manual checks, forced upgrades and cached downloads.
+	if u.cfg.ReadOnly {
+		return ErrReadOnlyInstallation
+	}
+
 	// Make sure only one update process is running.
 	if !u.isUpdateRunning.SetToIf(false, true) {
 		return fmt.Errorf("an updater task is already running, please try again later")
@@ -548,6 +563,9 @@ func (u *Updater) ForceUpdate() error {
 // Configure makes slight configuration changes to the updater.
 // It locks the index, which can take a while an update is running.
 func (u *Updater) Configure(autoCheck bool, indexURLs []string) {
+	if u.cfg.ReadOnly {
+		return
+	}
 	u.configureLock.Lock()
 	defer u.configureLock.Unlock()
 
@@ -608,7 +626,7 @@ func (u *Updater) Start() error {
 	}
 
 	// Check for updates automatically, if enabled.
-	if u.cfg.AutoCheck {
+	if !u.cfg.ReadOnly && u.cfg.AutoCheck {
 		u.updateCheckWorkerMgr.Repeat(updateTaskRepeatDuration)
 		if u.missingResources() {
 			// Without usable resources, dependent modules (such as the filter
