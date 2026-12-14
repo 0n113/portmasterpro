@@ -12,8 +12,13 @@ import { VirtualNotification } from './virtual-notification';
 import { INTEGRATION_SERVICE } from '../integration';
 
 function blockedWebhook(action: Action): boolean {
-  return nativeFirewallControl && action.Type === 'call-webhook'
-    && /^(?:control\/|core\/(?:shutdown|restart)(?:[?#]|$))/.test(action.Payload?.URL);
+  if (!nativeFirewallControl || action.Type !== 'call-webhook') return false;
+
+  // Eine leere Methode würde unten je nach Inhalt POST oder PUT auslösen.
+  const payload = action.Payload;
+  return payload?.Method !== 'GET' || (payload.Payload !== undefined && payload.Payload !== null)
+    || typeof payload.URL !== 'string' || !payload.URL
+    || /^(?:control\/|core\/(?:shutdown|restart)(?:[?#]|$))/.test(payload.URL);
 }
 
 @Injectable({
@@ -285,6 +290,9 @@ export class NotificationsService {
     return defer(async () => {
       try {
         await this.performAction(action);
+
+        // Auch ein erlaubtes GET darf im Lesemodus keine Schreibbestätigung auslösen.
+        if (nativeFirewallControl && action.Type === 'call-webhook') return;
 
         // finally, if there's an action ID, mark the notification as resolved.
         if (!!action.ID) {
