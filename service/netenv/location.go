@@ -29,6 +29,8 @@ var (
 	// At the same time, the IP address should be common and not raise attention.
 	locationTestingIPv4     = "1.1.1.1"
 	locationTestingIPv4Addr *net.IPAddr
+	locationInterfaces      = getLocationFromInterfaces
+	locationListenICMP      = icmp.ListenPacket
 
 	locations                  = &DeviceLocations{}
 	locationsLock              sync.Mutex
@@ -43,6 +45,9 @@ var (
 )
 
 func prepLocation() (err error) {
+	if !allowLocationTraceroute {
+		return nil
+	}
 	locationTestingIPv4Addr, err = net.ResolveIPAddr("ip", locationTestingIPv4)
 	return err
 }
@@ -308,21 +313,20 @@ func GetInternetLocation() (deviceLocations *DeviceLocations, ok bool) {
 	log.Debug("netenv: getting new device locations")
 
 	// Check interfaces for global addresses.
-	v4ok, v6ok := getLocationFromInterfaces(dls)
+	v4ok, v6ok := locationInterfaces(dls)
 
 	// Try other methods for missing locations.
-	if !v4ok {
+	if !v4ok && allowLocationTraceroute {
 		_, err := getLocationFromTraceroute(dls)
 		if err != nil {
 			log.Warningf("netenv: failed to get IPv4 device location from traceroute: %s", err)
 		} else {
 			v4ok = true
 		}
-
-		// Get location from timezone as final fallback.
-		if !v4ok {
-			getLocationFromTimezone(dls, packet.IPv4)
-		}
+	}
+	// Get location from timezone as final fallback.
+	if !v4ok {
+		getLocationFromTimezone(dls, packet.IPv4)
 	}
 	if !v6ok && IPv6Enabled() {
 		// TODO: Find more ways to get IPv6 device location
@@ -380,12 +384,12 @@ func getLocationFromUPnP() (ok bool) {
 */
 
 func getLocationFromTraceroute(dls *DeviceLocations) (dl *DeviceLocation, err error) {
-	if disableNetworkDerivedLocation.Load() {
+	if !allowLocationTraceroute || disableNetworkDerivedLocation.Load() {
 		return nil, fmt.Errorf("skipped network-derived location")
 	}
 
 	// Create connection.
-	conn, err := icmp.ListenPacket("ip4:icmp", "")
+	conn, err := locationListenICMP("ip4:icmp", "")
 	if err != nil {
 		return nil, fmt.Errorf("failed to open icmp conn: %w", err)
 	}

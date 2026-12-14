@@ -47,6 +47,10 @@ func registerAPIEndpoints() error {
 		return err
 	}
 
+	// Dieser Leseendpunkt würde selbst eine aktive Standortprobe auslösen.
+	if !allowLocationTraceroute {
+		return nil
+	}
 	if err := api.RegisterEndpoint(api.Endpoint{
 		Path: "network/location/traceroute",
 		Read: api.PermitUser,
