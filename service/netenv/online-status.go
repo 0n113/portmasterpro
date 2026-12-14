@@ -475,6 +475,18 @@ func ipInList(list []net.IP, ip net.IP) bool {
 	return false
 }
 
+func doPortalRequest(
+	localAddr net.Addr, req *http.Request, do func(*http.Request) (*http.Response, error),
+) (*http.Response, error) {
+	response, err := do(req)
+	// Während der Pause verbraucht das erste Paket die einmalige Freigabe
+	// nicht. Auch nach erfolgreicher Anfrage darf sie nicht bestehen bleiben.
+	if err != nil || releaseSuccessfulPortalPort {
+		releaseLocalAddr(localAddr, netutils.IsLocalBindError(err))
+	}
+	return response, err
+}
+
 func checkOnlineStatus(ctx context.Context) {
 	// TODO: implement more methods
 	/*status, err := getConnectivityStateFromDbus()
@@ -561,12 +573,8 @@ func checkOnlineStatus(ctx context.Context) {
 		Close:  true,
 	}).WithContext(ctx)
 
-	response, err := client.Do(request)
+	response, err := doPortalRequest(localAddr, request, client.Do)
 	if err != nil {
-		// The first packet consumes the permitted local port, if one was sent.
-		// Release it otherwise, so it cannot be used by another process.
-		releaseLocalAddr(localAddr, netutils.IsLocalBindError(err))
-
 		var netErr net.Error
 		if !errors.As(err, &netErr) || !netErr.Timeout() {
 			// Timeout is the expected error when there is no portal
