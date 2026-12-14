@@ -71,9 +71,11 @@ gebauten Kern. Der Startwächter bleibt bei einem Stopp aktiv. Nach einem Abstur
 fordert ihn systemd erneut an. Der reguläre Wiederanlauf stellt die Filterung wieder her.
 Das Systemabbild liefert die Programmupdates.
 
-**Grenzen der lokalen Schnittstellen.** Die API auf `127.0.0.1:817` prüft die
-Identität des Programms bei jedem Zugriff. Das schützt die Lesedaten nicht
-zuverlässig vor anderen Prozessen desselben Benutzerkontos. Wer in diesem Konto
+**Grenzen der lokalen Schnittstellen.** Bei geschützten HTTP-Anfragen und
+beim Aufbau der Datenbank-WebSocket-Verbindung prüft die lokale API auf
+`127.0.0.1:817` die Identität des Programms. Die einzelnen Nachrichten der
+Verbindung sind auf Leseoperationen beschränkt. Andere Prozesse desselben
+Benutzerkontos können unter Umständen mitlesen. Wer in diesem Konto
 Programme ausführt, muss damit rechnen, dass diese den Verbindungsverlauf,
 Profile und Einstellungen einsehen können. Schreibzugriffe über die lokale API
 bleiben gesperrt.
