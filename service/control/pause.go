@@ -78,6 +78,9 @@ func (c *Control) resume() error {
 // (e.g. replaced by a new pause request) while waiting for the lock.
 func (c *Control) doResume(wc *mgr.WorkerCtx) (superseded bool, retErr error) {
 	if c.instance.IsShuttingDown() {
+		if localPause {
+			return false, errors.New("system is shutting down")
+		}
 		c.mgr.Debug("Cannot resume: system is shutting down")
 		return false, nil
 	}
@@ -85,6 +88,9 @@ func (c *Control) doResume(wc *mgr.WorkerCtx) (superseded bool, retErr error) {
 	c.locker.Lock()
 	defer c.locker.Unlock()
 
+	if localPause && c.instance.IsShuttingDown() {
+		return false, errors.New("system is shutting down")
+	}
 	if wc != nil && wc.IsDone() {
 		return true, nil
 	}
@@ -268,6 +274,9 @@ func (c *Control) updateStatesAndNotifyError(errDescription string, err error) {
 		EventData: &info,
 	}
 	if localPause {
+		c.errorNotification.Title = "Firewall – Einschalten unvollständig"
+		c.errorNotification.Message = "Die Pause ist beendet. Bestehende Verbindungen konnten nicht vollständig bereinigt werden. Bitte erneut einschalten."
+		c.errorNotification.ShowOnSystem = true
 		c.errorNotification.AvailableActions = []*notifications.Action{}
 	}
 	notifications.Notify(c.errorNotification)

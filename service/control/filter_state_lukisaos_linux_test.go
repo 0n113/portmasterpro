@@ -14,9 +14,12 @@ func (*controlTestInstance) ResetLocalFilterState(bool) error { return nil }
 
 type testFilterState struct {
 	controlTestInstance
-	fail    bool
-	changes []bool
+	shutting bool
+	fail     bool
+	changes  []bool
 }
+
+func (i *testFilterState) IsShuttingDown() bool { return i.shutting }
 
 func (i *testFilterState) ResetLocalFilterState(enter bool) error {
 	i.changes = append(i.changes, enter)
@@ -43,8 +46,11 @@ func TestLukisaOSResumeHTTPDenied(t *testing.T) {
 func TestLukisaOSFilterChange(t *testing.T) {
 	c := newTestControlWithInstance(t)
 	defer c.mgr.Cancel()
-	defer func() { _ = c.resume() }()
 	i := &testFilterState{fail: true}
+	defer func() {
+		i.fail = false
+		_ = c.resume()
+	}()
 	c.instance = i
 	if c.pause(5*time.Minute) == nil || LocalPauseActive() {
 		t.Fatal("Pause trotz fehlgeschlagenem Zustandswechsel")
@@ -57,6 +63,10 @@ func TestLukisaOSFilterChange(t *testing.T) {
 	if c.resume() == nil || LocalPauseActive() || c.pauseInfo.Interception {
 		t.Fatal("Rückkehrfehler verschwiegen oder Filter blieb pausiert")
 	}
+	if c.pauseNotification != nil || c.errorNotification == nil || !c.errorNotification.ShowOnSystem ||
+		c.errorNotification.AvailableActions == nil || c.errorNotification.Message == "TEST" {
+		t.Fatal("Rückkehrfehler muss ohne technische Daten zur Wiederholung auffordern")
+	}
 	if len(i.changes) != 3 || !i.changes[0] || !i.changes[1] || i.changes[2] {
 		t.Fatal("falsche Übergangsfolge")
 	}
@@ -65,6 +75,25 @@ func TestLukisaOSFilterChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertNoPauseLeftovers(t, c)
+}
+
+//nolint:paralleltest // Gemeinsamer Dienstzustand.
+func TestLukisaOSResumeShutdown(t *testing.T) {
+	c := newTestControlWithInstance(t)
+	defer c.mgr.Cancel()
+	i := &testFilterState{}
+	c.instance = i
+	defer func() {
+		i.shutting = false
+		_ = c.resume()
+	}()
+	if err := c.disableFirewall(); err != nil {
+		t.Fatal(err)
+	}
+	i.shutting = true
+	if err := c.resume(); err == nil || !LocalFirewallDisabled() || len(i.changes) != 1 {
+		t.Fatal("Einschalten beim Herunterfahren muss fehlschlagen")
+	}
 }
 
 //nolint:paralleltest // Gemeinsamer Dienstzustand.

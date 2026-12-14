@@ -86,7 +86,11 @@ func (c *Control) disableFirewall() error {
 // nicht verlängern. Bei erneutem Fortsetzen ist ein zweiter Versuch möglich.
 func (c *Control) resumeLocalFilter() error {
 	c.endLocalPause()
+	err := c.instance.ResetLocalFilterState(false)
 	c.pauseInfo = PauseInfo{}
-	c.updateStatesAndNotify()
-	return c.instance.ResetLocalFilterState(false)
+	if err != nil {
+		// Vor der Fehlermeldung den nun ungültigen Pausenhinweis entfernen.
+		c.updateStatesAndNotify()
+	}
+	return err
 }
