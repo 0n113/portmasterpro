@@ -11,6 +11,9 @@ import (
 
 func (c *Control) pause(duration time.Duration) (retErr error) {
 	if c.instance.IsShuttingDown() {
+		if localPause {
+			return errors.New("system is shutting down")
+		}
 		c.mgr.Debug("Cannot pause: system is shutting down")
 		return nil
 	}
@@ -29,6 +32,20 @@ func (c *Control) pause(duration time.Duration) (retErr error) {
 
 	if duration <= 0 {
 		return errors.New("invalid pause duration")
+	}
+
+	if localPause {
+		// Die Bestätigung kann während des Herunterfahrens eingetroffen sein.
+		if c.instance.IsShuttingDown() {
+			return errors.New("system is shutting down")
+		}
+		if err := beginLocalPause(duration); err != nil {
+			return err
+		}
+		c.stopResumeWorker()
+		c.pauseInfo.Interception = true
+		c.startResumeWorker(duration)
+		return nil
 	}
 
 	// Stop resume worker if running and start a new one later.
@@ -83,6 +100,11 @@ func (c *Control) doResume(wc *mgr.WorkerCtx) (superseded bool, retErr error) {
 
 	c.stopResumeWorker()
 
+	if localPause {
+		c.endLocalPause()
+		c.pauseInfo.Interception = false
+		return false, nil
+	}
 	if c.pauseInfo.Interception {
 		if err := c.instance.InterceptionGroup().Start(); err != nil {
 			return false, err

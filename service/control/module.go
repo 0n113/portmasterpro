@@ -26,6 +26,7 @@ type Control struct {
 	pauseNotification *notifications.Notification
 	errorNotification *notifications.Notification
 	pauseInfo         PauseInfo
+	pauseAuthorization pauseAuthorization
 }
 
 type instance interface {
@@ -63,13 +64,20 @@ func (u *Control) States() *mgr.StateMgr {
 }
 
 func (c *Control) Start() error {
+	c.startPauseAuthorization()
 	return nil
 }
 
 func (c *Control) Stop() error {
+	c.stopPauseAuthorization()
 	c.locker.Lock()
 	defer c.locker.Unlock()
 	c.stopResumeWorker()
+	if localPause {
+		c.endLocalPause()
+		c.pauseInfo.Interception = false
+		c.updateStatesAndNotify()
+	}
 
 	return nil
 }

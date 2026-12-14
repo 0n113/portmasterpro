@@ -70,6 +70,11 @@ func (c *Control) handlePause(r *api.Request) (msg string, err error) {
 		return "Bad Request: " + errOnlySPNNotSupported.Error(), errOnlySPNNotSupported
 	}
 
+	if localPause {
+		return "Administrator confirmation required", api.ErrorWithStatus(
+			errors.New("use the system authorization dialog to pause"), http.StatusForbidden)
+	}
+
 	c.mgr.Info(fmt.Sprintf("Received Pause(%v) action request ", params.Duration))
 
 	err = c.pause(time.Duration(params.Duration) * time.Second)

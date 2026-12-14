@@ -16,6 +16,7 @@ import (
 
 	"github.com/safing/portmaster/base/log"
 	"github.com/safing/portmaster/service/compat"
+	"github.com/safing/portmaster/service/control"
 	_ "github.com/safing/portmaster/service/core/base"
 	"github.com/safing/portmaster/service/firewall/inspection"
 	"github.com/safing/portmaster/service/firewall/interception"
@@ -196,12 +197,29 @@ func SetExternalVerdictHandler(fn ExtVerdictHandlerFunc) error {
 	return nil
 }
 
+func applyLocalPause(pkt packet.Packet, active bool) bool {
+	// Die zeitlich begrenzte, vom Administrator bestätigte Pause lässt
+	// die Übernahme aktiv. Ein einmaliges Urteil setzt keine bleibende
+	// Freigabe für die Verbindung. Dienstende und Startschutz bleiben getrennt.
+	if active && !pkt.InfoOnly() {
+		if err := pkt.Accept(); err != nil {
+			atomic.AddUint64(packetsFailed, 1)
+		}
+		return true
+	}
+	return false
+}
+
 func handlePacket(pkt packet.Packet) {
 	// A packet that already received a verdict - e.g. the default-drop after
 	// the verdict timeout while it waited in the queue - cannot be influenced
 	// anymore. Do not allocate a connection and a handler worker for it, so
 	// that a backlog drains instead of growing.
 	if pkt.VerdictSet() {
+		return
+	}
+
+	if applyLocalPause(pkt, control.LocalPauseActive()) {
 		return
 	}
 

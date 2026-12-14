@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD polkit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
+<policyconfig>
+  <vendor>lukisaOS</vendor>
+  <action id="org.lukisaos.firewall.pause-5">
+    <description>Firewall für 5 Minuten pausieren</description>
+    <message>Die Firewall lässt für 5 Minuten ungefilterte Verbindungen für alle Benutzer zu. Bestätigen Sie dies als Administrator.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.lukisaos.firewall.pause-15">
+    <description>Firewall für 15 Minuten pausieren</description>
+    <message>Die Firewall lässt für 15 Minuten ungefilterte Verbindungen für alle Benutzer zu. Bestätigen Sie dies als Administrator.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.lukisaos.firewall.pause-60">
+    <description>Firewall für 60 Minuten pausieren</description>
+    <message>Die Firewall lässt für 60 Minuten ungefilterte Verbindungen für alle Benutzer zu. Bestätigen Sie dies als Administrator.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>
