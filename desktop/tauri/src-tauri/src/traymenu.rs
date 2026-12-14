@@ -15,7 +15,6 @@ use crate::config;
 use crate::{
     portapi::{
         client::PortAPI,
-        message::{ParseError},
         models::{
             system_status_types::{self, SystemStatus},
         },
@@ -397,11 +396,16 @@ pub fn update_icon(icon: AppIcon, system_status: SystemStatus) {
     };
 
     // Extract pause info from system status
-    let pause_info = system_status
-        .get_module_state("Control", "control:paused")
+    let pause_state = system_status.get_module_state("Control", "control:paused");
+    let pause_info = pause_state
         .and_then(|state| state.data.as_ref())
         .and_then(|data| serde_json::from_value::<system_status_types::PauseInfo>(data.clone()).ok())
         .unwrap_or_default();
+
+    // Ein vorhandener Pauseneintrag darf bei unlesbaren Daten keinen Schutz vortäuschen.
+    if crate::portmaster::requires_pause_approval() && pause_state.is_some() && !pause_info.interception {
+        return update_icon_nostate(icon);
+    }
 
     let resume_failed = crate::portmaster::requires_pause_approval()
         && system_status.get_module_state("Control", "control:error").is_some();
@@ -479,8 +483,6 @@ pub async fn tray_handler(cli: PortAPI, app: tauri::AppHandle) {
 
     update_icon_color(&icon, IconColor::Blue);
 
-    let mut system_status = SystemStatus::default();
-
     loop {
         tokio::select! {
             msg = system_status_subscription.recv() => {
@@ -498,18 +500,12 @@ pub async fn tray_handler(cli: PortAPI, app: tauri::AppHandle) {
 
                 if let Some((_, payload)) = res {
                     match payload.parse::<SystemStatus>() {
-                        Ok(system_status_update) => {
-                            system_status.clone_from(&system_status_update);
-                            update_icon(icon.clone(), system_status.clone());
-                        },
-                        Err(err) => match err {
-                            ParseError::Json(err) => {
-                                error!("failed to parse SystemStatus: {}", err);
-                            }
-                            _ => {
-                                error!("unknown error when parsing SystemStatus payload");
-                            }
-                        },
+                        Ok(status) => update_icon(icon.clone(), status),
+                        Err(_) => {
+                            // Wie beim Verbindungsabbruch bis zur nächsten gültigen Meldung.
+                            update_icon_nostate(icon.clone());
+                            error!("Systemstatus konnte nicht gelesen werden");
+                        }
                     }
                 }
             },
