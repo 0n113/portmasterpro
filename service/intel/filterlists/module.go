@@ -24,6 +24,10 @@ type FilterLists struct {
 	instance instance
 
 	states *mgr.StateMgr
+
+	// Eine neue Zuordnung muss auch bei unveränderten Nutzlisten
+	// an die Profilschicht weitergegeben werden.
+	indexUpdated atomic.Bool
 }
 
 func (fl *FilterLists) Manager() *mgr.Manager {

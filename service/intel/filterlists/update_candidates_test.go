@@ -3,6 +3,7 @@ package filterlists
 import (
 	"testing"
 
+	"github.com/safing/structures/dsd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -49,6 +50,32 @@ func TestListUpdateCandidates(t *testing.T) {
 		module.states.Add(warning)
 		require.NoError(t, tryListUpdate(t.Context()))
 		require.Empty(t, module.states.Export().States)
+	})
+	t.Run("ParallelePruefung", func(t *testing.T) {
+		module.states.Add(warning)
+		updateInProgress.Set()
+		defer updateInProgress.UnSet()
+		require.NoError(t, tryListUpdate(t.Context()))
+		checkWarning(t)
+	})
+	t.Run("NurIndexWechselt", func(t *testing.T) {
+		i.install(t, current, data, current, current, current)
+		require.NoError(t, tryListUpdate(t.Context()))
+		previous := listsUpdatedHooks
+		t.Cleanup(func() { listsUpdatedHooks = previous })
+		calls := 0
+		OnListsUpdated(func() { calls++ })
+		const next = "3.0.0"
+		i.install(t, next, []byte{dsd.JSON, '{'}, current, current, current)
+		assert.EqualError(t, tryListUpdate(t.Context()), "failed to update list index: invalid filter list index data")
+		assert.Equal(t, 0, calls)
+		assert.NotEmpty(t, module.states.Export().States)
+		i.install(t, next, testListData(t, next, "B"), current, current, current)
+		require.NoError(t, tryListUpdate(t.Context()))
+		require.Empty(t, module.states.Export().States)
+		assert.Equal(t, 1, calls)
+		require.NoError(t, tryListUpdate(t.Context()))
+		assert.Equal(t, 1, calls)
 	})
 	t.Run("EinGueltigerKandidat", func(t *testing.T) {
 		i.install(t, current, data, "TEST", "3.0.0", "TEST")

@@ -211,7 +211,8 @@ func updateListIndex() error {
 	index := &ListIndexFile{}
 	_, err = dsd.Load(blob, index)
 	if err != nil {
-		return err
+		// Parserfehler können Ausschnitte der Quelldatei enthalten.
+		return errors.New("invalid filter list index data")
 	}
 	index.SetKey(filterListIndexKey)
 
@@ -222,6 +223,7 @@ func updateListIndex() error {
 
 	// Update the unbreak filter list IDs after an update.
 	updateUnbreakFilterListIDs(index)
+	module.indexUpdated.Store(true)
 
 	return nil
 }
