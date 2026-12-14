@@ -22,8 +22,10 @@ func (c *Control) pause(duration time.Duration) (retErr error) {
 	defer c.locker.Unlock()
 
 	defer func() {
-		// update states after pause attempt
-		c.updateStatesAndNotify()
+		// Eine gescheiterte Übernahme lässt auch bisherige Fehler sichtbar.
+		if !localPause || retErr == nil {
+			c.updateStatesAndNotify()
+		}
 		// log error if pause failed
 		if retErr != nil {
 			c.mgr.Error("Failed to pause: " + retErr.Error())
@@ -39,13 +41,7 @@ func (c *Control) pause(duration time.Duration) (retErr error) {
 		if c.instance.IsShuttingDown() {
 			return errors.New("system is shutting down")
 		}
-		if err := c.beginLocalPause(duration); err != nil {
-			return err
-		}
-		c.stopResumeWorker()
-		c.pauseInfo.Interception = true
-		c.startResumeWorker(duration)
-		return nil
+		return c.beginLocalPause(duration)
 	}
 
 	// Stop resume worker if running and start a new one later.
@@ -136,11 +132,16 @@ func (c *Control) stopResumeWorker() {
 func (c *Control) startResumeWorker(duration time.Duration) {
 	// Strip monotonic clock from deadline to force wall-clock comparison.
 	// This is critical for VM suspend/resume and system sleep scenarios.
-	deadline := time.Now().Round(0).Add(duration)
-	c.pauseInfo.TillTime = deadline
+	c.startResumeWorkerAt(time.Now().Round(0).Add(duration))
+}
+
+// Anzeige und Timer erhalten dasselbe Ende. Bei lokaler Pause behält
+// der Timer die monotone Zeitkomponente. Der Aufrufer hält c.locker.
+func (c *Control) startResumeWorkerAt(deadline time.Time) {
+	c.pauseInfo.TillTime = deadline.Round(0)
 
 	resumerWorkerFunc := func(wc *mgr.WorkerCtx) error {
-		wc.Info(fmt.Sprintf("Scheduling resume in %v", duration))
+		wc.Info(fmt.Sprintf("Scheduling resume in %v", time.Until(deadline)))
 
 		// Timer for the deadline.
 		timer := time.NewTimer(time.Until(deadline))

@@ -53,10 +53,13 @@ func (c *Control) beginLocalPause(duration time.Duration) error {
 	if err != nil {
 		return err
 	}
-	if err := c.allowLocalTraffic(now + int64(duration)); err != nil {
+	deadline, err := c.allowLocalTraffic(now + int64(duration))
+	if err != nil {
 		return err
 	}
-	c.pauseInfo.Disabled = false
+	c.stopResumeWorker()
+	c.pauseInfo = PauseInfo{Interception: true}
+	c.startResumeWorkerAt(deadline)
 	return nil
 }
 
@@ -71,18 +74,31 @@ func LocalPauseActive() bool {
 	return err == nil && now < deadline && pauseUntil.Load() == deadline
 }
 
-func (c *Control) allowLocalTraffic(until int64) error {
+func (c *Control) allowLocalTraffic(until int64) (time.Time, error) {
 	verdictLock.Lock()
 	defer verdictLock.Unlock()
 	if err := c.instance.ResetLocalFilterState(true); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if c.instance.IsShuttingDown() {
-		return errors.New("system is shutting down")
+		return time.Time{}, errors.New("system is shutting down")
+	}
+	var deadline time.Time
+	if until != disabledUntilRestart {
+		// Wartezeit und Bereinigung zählen zur bestätigten Frist. Erst
+		// nach der letzten Prüfung den bisherigen Zustand ersetzen.
+		now, err := sinceBoot()
+		if err != nil {
+			return time.Time{}, err
+		}
+		if now >= until {
+			return time.Time{}, errors.New("pause expired during filter reset")
+		}
+		deadline = time.Now().Add(time.Duration(until - now))
 	}
 	pauseUntil.Store(until)
 	filterGeneration.Add(1)
-	return nil
+	return deadline, nil
 }
 
 func (c *Control) endLocalPause() {
@@ -102,7 +118,7 @@ func (c *Control) disableFirewall() error {
 	if c.instance.IsShuttingDown() {
 		return errors.New("system is shutting down")
 	}
-	if err := c.allowLocalTraffic(disabledUntilRestart); err != nil {
+	if _, err := c.allowLocalTraffic(disabledUntilRestart); err != nil {
 		return err
 	}
 	c.stopResumeWorker()

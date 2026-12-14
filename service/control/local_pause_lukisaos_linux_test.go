@@ -80,3 +80,82 @@ func TestLukisaOSPauseStop(t *testing.T) {
 	}
 	assertNoPauseLeftovers(t, c)
 }
+
+//nolint:paralleltest // Gemeinsamer Dienstzustand.
+func TestLukisaOSPauseSlowReset(t *testing.T) {
+	c := newTestControlWithInstance(t)
+	defer c.mgr.Cancel()
+	defer func() { _ = c.resume() }()
+	const duration = 5 * time.Minute
+	var latest time.Time
+	c.instance = &testFilterState{probe: func(enter bool) {
+		if enter {
+			// Das bestätigte Ende liegt bereits vor Beginn der Bereinigung fest.
+			latest = time.Now().Add(duration)
+			time.Sleep(25 * time.Millisecond)
+		}
+	}}
+	earliest := time.Now().Add(duration)
+	if err := c.pause(duration); err != nil {
+		t.Fatal(err)
+	}
+	end := c.pauseInfo.TillTime
+	const margin = 5 * time.Millisecond
+	if end.Before(earliest.Add(-margin)) || end.After(latest.Add(margin)) {
+		t.Fatalf("angezeigtes Ende um %v gegenüber Beginn der Bereinigung verschoben", end.Sub(latest))
+	}
+	now, err := sinceBoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if remaining := time.Duration(pauseUntil.Load() - now); remaining >= duration-20*time.Millisecond || !LocalPauseActive() {
+		t.Fatalf("die Bereinigung hat die Freigabe verlängert oder beendet, Restzeit %v", remaining)
+	}
+	info, ok := c.pauseNotification.EventData.(*PauseInfo)
+	if !ok || !info.TillTime.Equal(end) || c.resumeWorker == nil {
+		t.Fatal("Ende fehlt in Meldung oder Timer")
+	}
+}
+
+//nolint:paralleltest // Gemeinsamer Dienstzustand.
+func TestLukisaOSPauseExpiredDuringReset(t *testing.T) {
+	for _, state := range []string{"Ein", "Pause", "Aus", "Einschaltfehler"} {
+		t.Run(state, func(t *testing.T) {
+			c := newTestControlWithInstance(t)
+			defer c.mgr.Cancel()
+			i := &testFilterState{}
+			c.instance = i
+			defer func() { i.fail = false; _ = c.resume() }()
+			switch state {
+			case "Pause":
+				if err := c.pause(5 * time.Minute); err != nil {
+					t.Fatal(err)
+				}
+			case "Aus":
+				if err := c.disableFirewall(); err != nil {
+					t.Fatal(err)
+				}
+			case "Einschaltfehler":
+				i.fail = true
+				if c.resume() == nil || c.errorNotification == nil {
+					t.Fatal("TEST-Fehlermeldung fehlt")
+				}
+				i.fail = false
+			}
+			previous, worker, failure := c.pauseInfo, c.resumeWorker, c.errorNotification
+			until, generation := pauseUntil.Load(), LocalFilterGeneration()
+			i.probe = func(enter bool) {
+				if enter {
+					time.Sleep(3 * time.Millisecond)
+				}
+			}
+			if err := c.pause(time.Millisecond); err == nil {
+				t.Fatal("vollständig verstrichene Pause als Erfolg bestätigt")
+			}
+			if pauseUntil.Load() != until || LocalFilterGeneration() != generation ||
+				c.resumeWorker != worker || c.pauseInfo != previous || c.errorNotification != failure {
+				t.Fatal("abgelaufene Anfrage hat den bisherigen Zustand überschrieben")
+			}
+		})
+	}
+}
