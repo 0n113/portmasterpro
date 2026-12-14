@@ -6,6 +6,7 @@ on:
       - '**.go'
       - 'go.mod'
       - 'go.sum'
+      - 'packaging/linux/**'
       - 'Earthfile'
       - '.golangci.yml'
       - '.github/workflows/go.yml'
@@ -13,6 +14,7 @@ on:
       - 'runtime/**'
       - 'service/**'
     branches:
+      - lukisaos
       - main
       - no-spn-no-telemetry
       - release-candidate/**
@@ -25,6 +27,7 @@ on:
       - '**.go'
       - 'go.mod'
       - 'go.sum'
+      - 'packaging/linux/**'
       - 'Earthfile'
       - '.golangci.yml'
       - '.github/workflows/go.yml'
@@ -32,13 +35,58 @@ on:
       - 'runtime/**'
       - 'service/**'
     branches:
+      - lukisaos
       - main
       - development
       - v1-legacy
       - v1-legacy-develop
 
 jobs:
+  lukisaos:
+    name: lukisaOS-Kern und Startwächter
+    if: github.base_ref == 'lukisaos' || github.ref == 'refs/heads/lukisaos'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      with:
+        persist-credentials: false
+    - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      with:
+        go-version-file: go.mod
+        cache: false
+    - name: Go-Module für die Prüfung bereitstellen
+      run: |
+        go telemetry off
+        go mod download
+        go mod verify
+    - name: Kern bauen und Bauoption am Ergebnis prüfen
+      run: |
+        set -euo pipefail
+        go build -mod=readonly -trimpath -tags=lukisaos -o "$RUNNER_TEMP/portmaster-core" ./cmds/portmaster-core
+        bash packaging/linux/pruefen-kernbau.sh "$RUNNER_TEMP/portmaster-core"
+        bash packaging/linux/pruefen-lukisaos.sh
+    - name: Einstellungen, Aufrufer, Paketübergabe und bestätigte Pause mit Attrappen prüfen
+      run: |
+        set -euo pipefail
+        go test -mod=readonly -tags=lukisaos,pause_bus_test -short -timeout=90s -count=1 -v \
+          -run '^Test(LukisaOS|Handover|ResetLocalFilterState)' ./base/api ./service ./service/control ./service/core ./service/compat \
+          ./service/firewall ./service/firewall/interception ./service/firewall/interception/nfq \
+          ./service/nameserver | tee "$RUNNER_TEMP/ergebnisse"
+        for fall in LukisaOSImageUpdates LukisaOSInstalledIdentity LukisaOSPausePrivateBus \
+                    LukisaOSStopHandover ResetLocalFilterStateIPv4Only LukisaOSPauseDNS \
+                    LukisaOSAppAuthDenied LukisaOSSelfcheckPause LukisaOSDNSRerouteTransport LukisaOSDNSRedirectRules \
+                    HandoverFailures LukisaOSCorePreparationBarrier LukisaOSVerdictBoundary LukisaOSResumeShutdown; do
+          grep -Fq -- "--- PASS: Test$fall (" "$RUNNER_TEMP/ergebnisse"
+        done
+
   lint:
+    if: github.base_ref != 'lukisaos' && github.ref != 'refs/heads/lukisaos'
     name: Linter
     runs-on: ubuntu-latest
     steps:
@@ -70,6 +118,7 @@ jobs:
       run: go vet ./...
 
   test:
+    if: github.base_ref != 'lukisaos' && github.ref != 'refs/heads/lukisaos'
     name: Test & Build
     runs-on: ubuntu-latest
     steps:
