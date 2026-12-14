@@ -71,8 +71,25 @@ gebauten Kern. Der Startwächter bleibt bei einem Stopp aktiv. Nach einem Abstur
 fordert ihn systemd erneut an. Der reguläre Wiederanlauf stellt die Filterung wieder her.
 Das Systemabbild liefert die Programmupdates.
 
-Für eine bewusste Wiederherstellung an der lokalen Konsole das Testgerät zuerst vom
-Netz trennen. Den Dienst stoppen und deaktivieren, dann den Dienst und den
+**Grenzen der lokalen Schnittstellen.** Die API auf `127.0.0.1:817` prüft die
+Identität des Programms bei jedem Zugriff. Das schützt die Lesedaten nicht
+zuverlässig vor anderen Prozessen desselben Benutzerkontos. Wer in diesem Konto
+Programme ausführt, muss damit rechnen, dass diese den Verbindungsverlauf,
+Profile und Einstellungen einsehen können. Schreibzugriffe über die lokale API
+bleiben gesperrt.
+
+Pause, Ausschalten und manuelles Fortsetzen verlangen jeweils eine neue
+Administratorbestätigung über den Systembus. Während eine Anfrage bearbeitet
+wird, werden weitere abgewiesen. Auch ein anderes Programm der aktiven Sitzung
+kann einen Dialog auslösen und damit das manuelle Fortsetzen verzögern. Für eine
+Anfrage sind bis zu 90 Sekunden vorgesehen. Aktion und Dauer im Systemdialog
+prüfen, unerwartete Anfragen abbrechen und die eigene Aktion erneut aufrufen.
+Die Frist einer laufenden Pause endet auch bei offenem Dialog automatisch.
+
+Bei einem Teilfehler des Startwächters kann die Notregel auch lokale Verbindungen
+über die Loopback-Schnittstelle sperren. Für eine bewusste Wiederherstellung
+an der lokalen Konsole das Testgerät zuerst vom Netz trennen.
+Den Dienst stoppen und deaktivieren, dann den Dienst und den
 Startwächter maskieren. Erst danach im Gast `/usr/lib/portmaster/portmaster-core --recover-iptables`
 ausführen. Vor dem erneuten Netzanschluss den Schutz wiederherstellen.
 
