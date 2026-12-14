@@ -113,6 +113,7 @@ func start() error {
 	// and connections in between are not checked against the lists.
 	filterlists.OnListsUpdated(func() {
 		module.mgr.Go("apply updated filter lists", func(w *mgr.WorkerCtx) error {
+			reloadProfilesWithResolvedFilterLists()
 			return updateGlobalConfigProfile(w.Ctx())
 		})
 	})

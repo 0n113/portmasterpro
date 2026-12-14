@@ -167,3 +167,21 @@ func reloadProfilesWithPendingFilterLists() {
 		}
 	}
 }
+
+// Nur im Listen-Callback und vor der globalen Konfigurationssperre aufrufen.
+// Auch bereits aufgelöste Kategorien können jetzt andere Quellen enthalten.
+func reloadProfilesWithResolvedFilterLists() {
+	// Ein laufendes GetLocalProfile kann noch den alten Index verwendet haben.
+	// Seine Veröffentlichung abwarten, dann die Sperre vor den Profilen freigeben.
+	getProfileLock.Lock()
+	profiles := getAllActiveProfiles()
+	getProfileLock.Unlock()
+
+	for _, profile := range profiles {
+		profile.RLock()
+		if profile.Source == SourceLocal && profile.filterListsSet {
+			profile.outdated.Set()
+		}
+		profile.RUnlock()
+	}
+}
