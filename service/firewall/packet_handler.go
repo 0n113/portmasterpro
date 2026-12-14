@@ -501,6 +501,12 @@ func gatherDataHandler(conn *network.Connection, pkt packet.Packet) {
 	}
 }
 
+// The Linux redirect target only accepts UDP. A TCP decision must not
+// bypass filtering on the assumption that the local resolver will see it.
+func canRedirectDNS(pkt packet.Packet) bool {
+	return !requireEnabledFilters || pkt.Info().Protocol == packet.UDP
+}
+
 func filterHandler(conn *network.Connection, pkt packet.Packet) {
 	conn.SaveWhenFinished()
 
@@ -550,13 +556,14 @@ func filterHandler(conn *network.Connection, pkt packet.Packet) {
 		!(conn.Process().Pid == ownPID &&
 			conn.Entity.IPScope == netutils.LocalMulticast):
 
-		// Reroute rogue dns queries back to Portmaster.
-		conn.SetVerdict(network.VerdictRerouteToNameserver, "redirecting rogue dns query", "", nil)
-		conn.Internal = true
-		log.Tracer(pkt.Ctx()).Infof("filter: redirecting dns query %s to Portmaster", conn)
-
-		// Add to DNS request connections to attribute DNS request.
-		network.SaveDNSRequestConnection(conn, pkt)
+		if !canRedirectDNS(pkt) {
+			conn.Block("DNS transport not supported by the local resolver", noReasonOptionKey)
+		} else {
+			conn.SetVerdict(network.VerdictRerouteToNameserver, "redirecting rogue dns query", "", nil)
+			conn.Internal = true
+			log.Tracer(pkt.Ctx()).Infof("filter: redirecting dns query %s to Portmaster", conn)
+			network.SaveDNSRequestConnection(conn, pkt)
+		}
 
 		// End directly, as no other processing is necessary.
 		conn.StopFirewallHandler()
@@ -968,6 +975,10 @@ func applyVerdict(pkt packet.Packet, verdict network.Verdict, state network.Verd
 	// do not allow to circumvent decision: e.g. to ACCEPT packets from a DROP-ed connection
 	if verdict < state.Verdict {
 		verdict = state.Verdict
+	}
+	// This also covers a cached redirect, after the per-packet pause check.
+	if verdict == network.VerdictRerouteToNameserver && !canRedirectDNS(pkt) {
+		verdict = network.VerdictBlock
 	}
 
 	var err error

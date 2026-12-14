@@ -201,9 +201,26 @@ func init() {
 		"mangle POSTROUTING -j PORTMASTER-ENFORCE",
 	}
 
+	if keepBootGuard {
+		v4rules = append(v4rules, enforceDNSRedirect("127.0.0.17")...)
+		v6rules = append(v6rules, enforceDNSRedirect("::1")...)
+	}
+
 	// Reverse because we'd like to insert in a loop
 	_ = sort.Reverse(sort.StringSlice(v4once)) // silence vet (sort is used just like in the docs)
 	_ = sort.Reverse(sort.StringSlice(v6once)) // silence vet (sort is used just like in the docs)
+}
+
+// A flow opened during a pause may already have a NAT decision. If its
+// reset failed, enforce the actual destination after OUTPUT DNAT. Restrict
+// this to original DNS requests carrying the redirect verdict. Replies
+// and the one-packet accept verdict during a pause do not match.
+func enforceDNSRedirect(resolver string) []string {
+	match := fmt.Sprintf("mangle PORTMASTER-ENFORCE -m mark --mark %d -m conntrack --ctdir ORIGINAL --ctorigdstport 53", nfq.MarkRerouteNS)
+	return []string{
+		match + " -o lo -p udp -d " + resolver + " --dport 53 -j RETURN",
+		match + " -j DROP",
+	}
 }
 
 func interceptIPv6() bool {
