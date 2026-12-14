@@ -286,6 +286,9 @@ func (u *Updater) loadVerifiedIntelIndex() (*Index, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid index: %w", err)
 	}
+	if err := u.selectIntelResources(index); err != nil {
+		return nil, err
+	}
 	if err := index.VerifyArtifacts(u.cfg.Directory); err != nil {
 		return nil, fmt.Errorf("invalid artifact: %w", err)
 	}
@@ -327,6 +330,9 @@ func (u *Updater) updateAndUpgrade(w *mgr.WorkerCtx, indexURLs []string, ignoreV
 		downloader.index, err = LoadIndex(filepath.Join(u.cfg.DownloadDirectory, u.cfg.IndexFile), u.cfg.Platform, u.cfg.Verify)
 		if err != nil {
 			return fmt.Errorf("load previously downloaded index file: %w", err)
+		}
+		if err := u.selectIntelResources(downloader.index); err != nil {
+			return err
 		}
 	}
 

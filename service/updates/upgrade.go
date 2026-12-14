@@ -32,6 +32,10 @@ func (u *Updater) upgrade(downloader *Downloader, ignoreVersion bool) error {
 	u.indexLock.Lock()
 	defer u.indexLock.Unlock()
 
+	if err := u.selectIntelResources(downloader.index); err != nil {
+		return err
+	}
+
 	// Check if we should upgrade at all.
 	if !ignoreVersion && u.index != nil {
 		if err := u.index.ShouldUpgradeTo(downloader.index); err != nil {
@@ -140,6 +144,9 @@ func (u *Updater) upgradeMoveFiles(downloader *Downloader) (installedFiles []str
 
 		// Move files.
 		for _, file := range files {
+			if !u.managedEntry(file) {
+				continue
+			}
 			// Check if file is ignored.
 			// An ignored file that a new file replaces is moved to the purge dir
 			// too, so that a rollback can restore it.
@@ -228,7 +235,7 @@ func (u *Updater) moveFile(currentPath, newPath string, sha256sum string, filePe
 // On Windows, it gets PublicReadPermission like before, which grants the same
 // ACLs as PublicReadExecPermission there.
 func (u *Updater) moveInstalledFile(currentPath, newPath string) error {
-	return u.moveFileWithPermission(currentPath, newPath, "", utils.PublicReadPermission, !onWindows)
+	return u.moveFileWithPermission(currentPath, newPath, "", utils.PublicReadPermission, !onWindows && !u.verifiedIntel)
 }
 
 func (u *Updater) moveFileWithPermission(currentPath, newPath string, sha256sum string, filePermission utils.FSPermission, keepUnixMode bool) error {
@@ -294,7 +301,7 @@ func (u *Updater) recoverFromFailedUpgrade(installedFiles []string) error {
 		return err
 	}
 	files = slices.DeleteFunc(files, func(file os.DirEntry) bool {
-		return isUpgradeMarker(file.Name())
+		return isUpgradeMarker(file.Name()) || !u.managedEntry(file)
 	})
 
 	// Remember which files had an old counterpart.

@@ -68,7 +68,14 @@ func (d *Downloader) updateIndex(ctx context.Context) error {
 
 	// Write the index into a file.
 	indexFilepath := filepath.Join(d.u.cfg.DownloadDirectory, d.u.cfg.IndexFile)
-	err = os.WriteFile(indexFilepath, indexData, utils.PublicReadExecPermission.AsUnixPermission())
+	permission := utils.PublicReadExecPermission
+	if d.u.verifiedIntel {
+		permission = utils.PublicReadPermission
+	}
+	err = os.WriteFile(indexFilepath, indexData, permission.AsUnixPermission())
+	if err == nil && d.u.verifiedIntel {
+		err = utils.SetFilePermission(indexFilepath, permission)
+	}
 	if err != nil {
 		return fmt.Errorf("write index file: %w", err)
 	}
@@ -89,6 +96,9 @@ func (d *Downloader) getIndex(ctx context.Context, url string) (indexData []byte
 		return nil, nil, fmt.Errorf("parse index: %w", err)
 	}
 
+	if err := d.u.selectIntelResources(bundle); err != nil {
+		return nil, nil, err
+	}
 	return indexData, bundle, nil
 }
 
@@ -97,6 +107,22 @@ func (d *Downloader) gatherExistingFiles(dir string) error {
 	// Make sure map is initialized.
 	if d.existingFiles == nil {
 		d.existingFiles = make(map[string]string)
+	}
+
+	if d.u != nil && d.u.verifiedIntel {
+		if d.index == nil {
+			return ErrNotFound
+		}
+		// Nur die ausgewählten Dateien direkt prüfen. Alte Anhänge und
+		// Unterordner werden auch bei gleicher Prüfsumme nicht verwendet.
+		for _, file := range d.index.Artifacts {
+			path := filepath.Join(dir, file.Filename)
+			info, err := os.Lstat(path)
+			if err == nil && info.Mode().IsRegular() && CheckSHA256SumFile(path, file.SHA256) == nil {
+				d.existingFiles[file.SHA256] = path
+			}
+		}
+		return nil
 	}
 
 	// Walk directory, just log errors.

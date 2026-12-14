@@ -13,7 +13,7 @@ import (
 	"github.com/safing/portmaster/service/configure"
 )
 
-const intelTestFile = "TEST-filterliste"
+const intelTestFile = "base.dsdl"
 
 func intelFixture(t *testing.T) (cfg Config, signed, unsigned []byte) {
 	t.Helper()
