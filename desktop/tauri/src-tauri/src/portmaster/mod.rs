@@ -197,6 +197,9 @@ impl<R: Runtime> PortmasterInterface<R> {
 
     /// Send Shutdown request to portmaster
     pub fn trigger_shutdown(&self) {
+        if requires_pause_approval() {
+            return;
+        }
         tauri::async_runtime::spawn(async move {
             let client = reqwest::Client::new();
             match client

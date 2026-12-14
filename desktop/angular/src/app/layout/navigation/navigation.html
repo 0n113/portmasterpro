@@ -38,7 +38,7 @@
     </div>
   </div>
 
-  <span *ngIf="useNativePause && isPaused && sideDashStatus === 'collapsed'"
+  <span *ngIf="useNativePause && pauseInfo && sideDashStatus === 'collapsed'"
     role="status" class="w-16 text-center text-xs text-red-300">{{ pauseInfo }}</span>
 
   <div class="flex justify-center">
@@ -208,7 +208,7 @@
 
   </div>
   <app-menu #pauseMenu offsetY="0" offsetX="10" overlayClass="rounded-t">
-      <div *ngIf="isPaused">
+      <div *ngIf="pauseInfo">
         <div class="flex flex-col p-4 text-xxs">            
           <span class="text-secondary">
             <span class="text-secondary">{{ pauseInfo }} </span>
@@ -221,9 +221,15 @@
       </div>
 
       <div *ngIf="useNativePause; else pauseActions" class="w-64 p-4 text-xs whitespace-normal">
-        Öffne das Portmaster-Menü in der Kontrollleiste. Pausieren, Ausschalten und
-        Einschalten erfordern jeweils eine Adminbestätigung.
-        Die Firewall bleibt nach dem Ausschalten bis zum Einschalten oder Neustart des Dienstes aus.
+        <ng-container *ngIf="resumeFailed; else nativeActions">
+          Einschalten fehlgeschlagen. Wähle im Portmaster-Menü der Kontrollleiste
+          „Erneut einschalten“ und bestätige mit Administratorrechten.
+        </ng-container>
+        <ng-template #nativeActions>
+          Öffne das Portmaster-Menü in der Kontrollleiste. Pausieren, Ausschalten und
+          Einschalten erfordern jeweils eine Adminbestätigung.
+          Die Firewall bleibt nach dem Ausschalten bis zum Einschalten oder Neustart des Dienstes aus.
+        </ng-template>
       </div>
       <ng-template #pauseActions>
         <app-menu-item (click)="pause($event, 60*5)">Pause for 5 minutes</app-menu-item>
@@ -235,6 +241,7 @@
   </app-menu>
 
   <!-- Power Menu -->
+  <ng-container *ngIf="!useNativePause">
   <div sfngTipUpTrigger="navPower" sfngTipUpPassive sfng-tooltip="Shutdown and Restart" sfngTooltipDelay="1000"
     snfgTooltipPosition="right" class="link" (click)="powerMenu.dropdown.toggle(powerMenuTrigger)" cdkOverlayOrigin
     #powerMenuTrigger="cdkOverlayOrigin" [class.active]="powerMenu.dropdown.isOpen">
@@ -258,5 +265,6 @@
     <app-menu-item (click)="shutdown($event)">Shutdown</app-menu-item>
     <app-menu-item (click)="restart($event)">Restart</app-menu-item>
   </app-menu>
+  </ng-container>
 
 </div>

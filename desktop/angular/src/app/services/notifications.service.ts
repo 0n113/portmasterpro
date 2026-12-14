@@ -11,6 +11,11 @@ import { Action, ActionHandler, NetqueryAction, Notification, NotificationState,
 import { VirtualNotification } from './virtual-notification';
 import { INTEGRATION_SERVICE } from '../integration';
 
+function blockedWebhook(action: Action): boolean {
+  return nativeFirewallControl && action.Type === 'call-webhook'
+    && /^(?:control\/|core\/(?:shutdown|restart)(?:[?#]|$))/.test(action.Payload?.URL);
+}
+
 @Injectable({
   providedIn: 'root'
 })
@@ -85,8 +90,8 @@ export class NotificationsService {
       },
       "call-webhook": (a: WebhookAction) => {
         // Auch ältere Benachrichtigungen dürfen die Firewall nicht per HTTP steuern.
-        if (nativeFirewallControl && a.Payload.URL.startsWith('control/')) {
-          return Promise.reject('Nutze das Portmaster-Menü in der Kontrollleiste.');
+        if (blockedWebhook(a)) {
+          return Promise.reject('Diese Aktion ist hier nicht verfügbar.');
         }
         let method = a.Payload.Method;
         if (method === '') {
@@ -154,7 +159,12 @@ export class NotificationsService {
     this.new$ = this.watchAll().pipe(
       src => this.injectVirtual(src),
       map(msgs => {
-        return msgs.filter(msg => msg.State === NotificationState.Active || !msg.State)
+        const active = msgs.filter(msg => msg.State === NotificationState.Active || !msg.State);
+        if (!nativeFirewallControl) return active;
+        return active.map(msg => {
+          if (!msg.AvailableActions?.some(blockedWebhook)) return msg;
+          return { ...msg, AvailableActions: msg.AvailableActions.filter(action => !blockedWebhook(action)) };
+        });
       }),
       share({ connector: () => new BehaviorSubject<Notification<any>[]>([]) })
     );

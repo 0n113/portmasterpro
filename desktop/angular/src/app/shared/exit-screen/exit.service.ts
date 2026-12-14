@@ -4,7 +4,7 @@ import { PortapiService } from '@safing/portmaster-api';
 import { SfngDialogService } from '@safing/ui';
 import { BehaviorSubject, merge, of } from 'rxjs';
 import { catchError, debounceTime, distinctUntilChanged, map, skip, switchMap, tap, timeout } from 'rxjs/operators';
-import { UIStateService } from 'src/app/services';
+import { UIStateService, nativeFirewallControl } from 'src/app/services';
 import { ActionIndicatorService } from '../action-indicator';
 import { ExitScreenComponent } from './exit-screen';
 import { INTEGRATION_SERVICE } from 'src/app/integration';
@@ -122,6 +122,7 @@ export class ExitService {
   }
 
   shutdownPortmaster() {
+    if (nativeFirewallControl) return;
     this.dialog.confirm({
       canCancel: true,
       header: 'Shutting Down Portmaster',

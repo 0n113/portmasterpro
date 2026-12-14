@@ -4,7 +4,7 @@ import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, On
 import { ConfigService, DebugAPI, PortapiService, StringSetting } from '@safing/portmaster-api';
 import { tap } from 'rxjs/operators';
 import { AppComponent } from 'src/app/app.component';
-import { NotificationType, NotificationsService, StatusService, VersionStatus, GetModuleState, ControlPauseStateData, nativeFirewallControl, nativePauseLabel } from 'src/app/services';
+import { NotificationType, NotificationsService, StatusService, VersionStatus, GetModuleState, ControlPauseStateData, nativeFirewallControl, nativePauseLabel, nativeResumeFailed } from 'src/app/services';
 import { ActionIndicatorService } from 'src/app/shared/action-indicator';
 import { fadeInAnimation, fadeOutAnimation } from 'src/app/shared/animations';
 import { ExitService } from 'src/app/shared/exit-screen';
@@ -38,16 +38,17 @@ export class NavigationComponent implements OnInit {
   notificationColor = 'text-green-300';
 
   readonly useNativePause = nativeFirewallControl;
+  resumeFailed = false;
   pauseState: ControlPauseStateData | null = null;
   get isPaused(): boolean { return this.pauseState?.Interception===true; }
   get pauseInfo(): string {
-    if (this.useNativePause) return nativePauseLabel(this.pauseState);
+    if (this.useNativePause) return nativePauseLabel(this.pauseState, this.resumeFailed);
     if (this.pauseState?.Interception===true)
       return 'Portmaster is paused';
     return '';
   }
   get pauseInfoTillTime(): string {
-    if (this.isPaused && this.pauseState?.TillTime) {
+    if (!this.resumeFailed && this.isPaused && this.pauseState?.TillTime) {
       if (this.useNativePause && this.pauseState.Disabled === true) return '';
       const date = new Date(this.pauseState.TillTime);
       if (isNaN(date.getTime()) || date.getTime() < Date.now())
@@ -115,6 +116,7 @@ export class NavigationComponent implements OnInit {
       });
 
     this.statusService.status$.subscribe(status => {
+      this.resumeFailed = nativeResumeFailed(status);
       this.pauseState = GetModuleState(status, 'Control', 'control:paused')?.Data || null;
       this.cdr.markForCheck();
     });
@@ -236,6 +238,7 @@ export class NavigationComponent implements OnInit {
    * Trigger a shutdown of the portmaster-core service
    */
   shutdown(_: Event) {
+    if (this.useNativePause) return;
     this.exitService.shutdownPortmaster();
   }
 
@@ -252,6 +255,7 @@ export class NavigationComponent implements OnInit {
     event.preventDefault();
     event.stopPropagation();
 
+    if (this.useNativePause) return;
     this.portapi.restartPortmaster()
       .subscribe(this.actionIndicator.httpObserver(
         'Restarting ...',

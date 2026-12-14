@@ -8,6 +8,7 @@ import {
 } from '@angular/core';
 import { ImportResult, PortapiService, ProfileImportResult } from '@safing/portmaster-api';
 import { SFNG_DIALOG_REF, SfngDialogRef } from '@safing/ui';
+import { nativeFirewallControl } from 'src/app/services/status.types';
 import { ActionIndicatorService } from '../../action-indicator';
 import { getSelectionOffset, setSelectionOffset } from './selection';
 import { Observable } from 'rxjs';
@@ -50,6 +51,7 @@ export class ImportDialogComponent {
   result: ImportResult | ProfileImportResult | null = null;
   reset = false;
   allowUnknown = false;
+  readonly allowRestart = !nativeFirewallControl;
   triggerRestart = false;
   allowReplace = false;
 
@@ -114,7 +116,7 @@ export class ImportDialogComponent {
       next: (result) => {
         let msg = '';
         if (result.restartRequired) {
-          if (this.triggerRestart) {
+          if (this.allowRestart && this.triggerRestart) {
             this.portapi.restartPortmaster().subscribe();
             msg = 'Portmaster will be restarted now.';
           } else {

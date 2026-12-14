@@ -181,7 +181,13 @@ export interface ControlPauseStateData {
 
 export const nativeFirewallControl = 'useNativePause' in environment && environment.useNativePause === true;
 
-export function nativePauseLabel(data: ControlPauseStateData | null): string {
-  if (!nativeFirewallControl || data?.Interception !== true) return '';
+export function nativeResumeFailed(status: CoreStatus): boolean {
+  return nativeFirewallControl && !!GetModuleState(status, 'Control', 'control:error');
+}
+
+export function nativePauseLabel(data: ControlPauseStateData | null, resumeFailed: boolean): string {
+  if (!nativeFirewallControl) return '';
+  if (resumeFailed) return 'Firewall-Status unklar';
+  if (data?.Interception !== true) return '';
   return data.Disabled === true ? 'Firewall aus' : 'Firewall pausiert';
 }

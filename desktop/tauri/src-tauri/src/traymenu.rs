@@ -136,6 +136,7 @@ fn build_tray_menu(
     app: &tauri::AppHandle,
     status: &str,
     pause_info: &system_status_types::PauseInfo,
+    resume_failed: bool,
 ) -> core::result::Result<ContextMenu, Box<dyn std::error::Error>> {
     load_theme(app);
 
@@ -146,7 +147,9 @@ fn build_tray_menu(
     // Global status
     let native = crate::portmaster::requires_pause_approval();
     let disabled = native && pause_info.interception && pause_info.disabled;
-    let global_status_text = if disabled {
+    let global_status_text = if resume_failed {
+        "Firewall-Status unklar".to_owned()
+    } else if disabled {
         "Firewall aus".to_owned()
     } else if native && pause_info.interception {
         "Firewall pausiert".to_owned()
@@ -161,7 +164,15 @@ fn build_tray_menu(
         .unwrap();
 
     // Pause items
-    let (pause_status_item, pause_status_time_item, resume_item) = if pause_info.interception || pause_info.spn {
+    let (pause_status_item, pause_status_time_item, resume_item) = if resume_failed {
+        // Ein älterer Pausenzustand kann noch vorhanden sein. Keine Rückkehrzeit versprechen.
+        let info = MenuItemBuilder::with_id(PAUSE_INFO_KEY, "Einschalten fehlgeschlagen")
+            .enabled(false)
+            .build(app)?;
+        let retry = MenuItemBuilder::with_id(RESUME_KEY, "Erneut einschalten (Adminbestätigung)")
+            .build(app)?;
+        (Some(info), None, Some(retry))
+    } else if pause_info.interception || pause_info.spn {
         let status_text = match (pause_info.interception, pause_info.spn) {
             (true, _) if disabled => "Bis zum Einschalten oder Neustart des Dienstes",
             (true, _) if native => "Kein Firewall-Schutz während der Pause",
@@ -220,7 +231,7 @@ fn build_tray_menu(
     let pause_pm_5min_item = MenuItemBuilder::with_id(PAUSE_PM_5_KEY, minutes_5).build(app)?;
     let pause_pm_15min_item = MenuItemBuilder::with_id(PAUSE_PM_15_KEY, minutes_15).build(app)?;
     let pause_pm_1hour_item = MenuItemBuilder::with_id(PAUSE_PM_60_KEY, hour).build(app)?;
-    let disable_item = if native && !disabled {
+    let disable_item = if native && !disabled && !resume_failed {
         Some(MenuItemBuilder::with_id(DISABLE_KEY, "Firewall ausschalten (Adminbestätigung)").build(app)?)
     } else {
         None
@@ -259,7 +270,7 @@ fn build_tray_menu(
     if let Some(ref resume_item) = resume_item {
         items.push(resume_item);
     }
-    if !disabled {
+    if !disabled && !resume_failed {
         items.push(&pause_menu);
     }
     if let Some(ref disable_item) = disable_item {
@@ -274,7 +285,9 @@ fn build_tray_menu(
     items.push(&s);
 
     items.push(&exit_ui_btn);
-    items.push(&shutdown_btn);
+    if !native {
+        items.push(&shutdown_btn);
+    }
     //items.push(&developer_menu);
     
     let menu = MenuBuilder::with_id(app, PM_TRAY_MENU_ID)
@@ -287,7 +300,7 @@ fn build_tray_menu(
 pub fn setup_tray_menu(
     app: &mut tauri::App,
 ) -> core::result::Result<AppIcon, Box<dyn std::error::Error>> {
-    let menu = build_tray_menu(app.handle(), "unknown", &system_status_types::PauseInfo::default())?;
+    let menu = build_tray_menu(app.handle(), "unknown", &system_status_types::PauseInfo::default(), false)?;
 
     let icon = TrayIconBuilder::with_id(PM_TRAY_ICON_ID)
         .icon(Image::from_bytes(get_red_icon()).unwrap())
@@ -330,7 +343,7 @@ pub fn setup_tray_menu(
                     }
                 };
             }
-            SHUTDOWN_KEY => {
+            SHUTDOWN_KEY if !crate::portmaster::requires_pause_approval() => {
                 app.portmaster().trigger_shutdown();
             }
             SYSTEM_THEME_KEY => update_icon_theme(app, dark_light::Mode::Unspecified),
@@ -390,14 +403,17 @@ pub fn update_icon(icon: AppIcon, system_status: SystemStatus) {
         .and_then(|data| serde_json::from_value::<system_status_types::PauseInfo>(data.clone()).ok())
         .unwrap_or_default();
 
+    let resume_failed = crate::portmaster::requires_pause_approval()
+        && system_status.get_module_state("Control", "control:error").is_some();
+
     // Rebuild and set the tray menu
-    if let Ok(menu) = build_tray_menu(icon.app_handle(), status, &pause_info) {
+    if let Ok(menu) = build_tray_menu(icon.app_handle(), status, &pause_info, resume_failed) {
         if let Err(err) = icon.set_menu(Some(menu)) {
             error!("failed to set menu on tray icon: {}", err);
         }
     }
 
-    if crate::portmaster::requires_pause_approval() && pause_info.interception {
+    if resume_failed || (crate::portmaster::requires_pause_approval() && pause_info.interception) {
         update_icon_color(&icon, IconColor::Red);
     } else {
         update_icon_color(&icon, icon_color);
@@ -537,7 +553,7 @@ pub async fn tray_handler(cli: PortAPI, app: tauri::AppHandle) {
 pub fn update_icon_nostate(icon: AppIcon) {
     update_icon_color(&icon, IconColor::Red);
 
-    if let Ok(menu) = build_tray_menu(icon.app_handle(), "unknown", &system_status_types::PauseInfo::default()) {
+    if let Ok(menu) = build_tray_menu(icon.app_handle(), "unknown", &system_status_types::PauseInfo::default(), false) {
         if let Err(err) = icon.set_menu(Some(menu)) {
             error!("failed to set menu on tray icon: {}", err);
         }

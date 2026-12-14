@@ -55,7 +55,9 @@ pub async fn show_notification(cli: &PortAPI, key: String, n: Notification) {
     notif.summary(&n.title);
     notif.icon("portmaster");
 
-    if crate::portmaster::requires_pause_approval() && n.event_id == "control:paused" {
+    if crate::portmaster::requires_pause_approval()
+        && matches!(n.event_id.as_str(), "control:paused" | "control:error")
+    {
         // Nur ein Hinweis. Der aktuelle Zustand und alle Aktionen bleiben im Menü.
         notif.timeout(notify_rust::Timeout::Milliseconds(6000));
         async_runtime::spawn_blocking(move || {
