@@ -187,7 +187,8 @@ func handleRequest(ctx context.Context, w dns.ResponseWriter, request *dns.Msg) 
 	// Erst nach der lokalen Zugriffsprüfung. Eine Pause darf den Resolver
 	// weder für fremde Anfragen öffnen noch ungeprüfte Ergebnisse in die
 	// spätere Zuordnung von Verbindungen zu Domains übernehmen.
-	paused := control.LocalPauseActive()
+	pause := observePause(control.LocalPauseActive, control.LocalFilterGeneration)
+	paused := pause.valid()
 
 	// Create reference for the rrCache.
 	var rrCache *resolver.RRCache
@@ -331,7 +332,7 @@ func handleRequest(ctx context.Context, w dns.ResponseWriter, request *dns.Msg) 
 	}
 
 	if paused {
-		return replyDuringPause(reply, rrCache, originalQuestion.Name, nonStandardQuestionFormat, control.LocalPauseActive)
+		return replyDuringPause(reply, rrCache, originalQuestion.Name, nonStandardQuestionFormat, pause)
 	}
 
 	// Check with firewall again after resolving and reply.

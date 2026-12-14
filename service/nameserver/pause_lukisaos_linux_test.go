@@ -21,18 +21,36 @@ func TestLukisaOSPauseDNS(t *testing.T) {
 	opt := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT}}
 	opt.SetDo()
 	cache := &resolver.RRCache{Domain: a.Hdr.Name, Answer: []dns.RR{a}, Ns: []dns.RR{a}, Extra: []dns.RR{a, opt}}
-	for _, active := range []bool{true, false} {
+	for _, tc := range []struct {
+		name    string
+		active  bool
+		changes uint64
+		permit  bool
+	}{
+		{"unverändert", true, 0, true},
+		{"Frist abgelaufen", false, 0, false},
+		{"Pause – Ein – Pause", true, 2, false},
+		{"Pause – Aus", true, 1, false},
+	} {
+		generation := uint64(42)
+		active := true
+		pause := observePause(func() bool { return active }, func() uint64 { return generation })
+		if !pause.valid() {
+			t.Fatal("Pause bei Anfragestart nicht erkannt")
+		}
+		active = tc.active
+		generation += tc.changes
 		var sent *dns.Msg
 		reply := func(r nsutil.Responder, _ ...nsutil.RRProvider) error {
 			sent = r.ReplyWithDNS(context.Background(), req)
 			return nil
 		}
-		if err := replyDuringPause(reply, cache, "TEST.invalid.", true, func() bool { return active }); err != nil || sent == nil {
+		if err := replyDuringPause(reply, cache, "TEST.invalid.", true, pause); err != nil || sent == nil {
 			t.Fatalf("fehlende Antwort: %v", err)
 		}
-		if !active {
+		if !tc.permit {
 			if sent.Rcode != dns.RcodeServerFailure || len(sent.Answer) != 0 {
-				t.Fatal("unbewertete Antwort nach Ablauf")
+				t.Errorf("%s: unbewertete Antwort in Generation %d", tc.name, generation)
 			}
 			continue
 		}
@@ -45,5 +63,17 @@ func TestLukisaOSPauseDNS(t *testing.T) {
 		if a.Hdr.Ttl != 60 || a.Hdr.Name != "test.invalid." {
 			t.Fatal("Resolverdaten wurden überschrieben")
 		}
+	}
+}
+
+func TestLukisaOSPauseDNSWechselBeiAbfrage(t *testing.T) {
+	t.Parallel()
+	generation := uint64(42)
+	pause := observePause(func() bool {
+		generation += 2
+		return true
+	}, func() uint64 { return generation })
+	if pause.valid() {
+		t.Fatal("Wechsel während der ersten Pausenabfrage übersehen")
 	}
 }
