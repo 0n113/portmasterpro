@@ -420,6 +420,12 @@ func getMyProfile(ar *api.Request) (interface{}, error) {
 }
 
 func authorizeApp(ar *api.Request) (interface{}, error) {
+	// Auch ein GET würde einen Dialog erzeugen, dessen Bestätigung einen
+	// neuen API-Schlüssel in die Konfiguration schreibt.
+	if api.LocalReadsOnly {
+		return nil, api.ErrorWithStatus(errAppAccessDenied, http.StatusForbidden)
+	}
+
 	appName, err := validateAppName(ar.Request.URL.Query().Get("app-name"))
 	if err != nil {
 		return nil, err
