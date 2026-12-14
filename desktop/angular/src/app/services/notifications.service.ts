@@ -304,7 +304,6 @@ export class NotificationsService {
     if (!!action.Type) {
       const handler = this.actionHandler[action.Type] as (a: Action) => Promise<any>;
       if (!!handler) {
-        console.log(action);
         await handler(action);
       } else {
         this.actionIndicator.error('Internal Error', 'Cannot handle action type ' + action.Type)

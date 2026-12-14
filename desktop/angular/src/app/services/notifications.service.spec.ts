@@ -30,6 +30,18 @@ describe('NotificationsService', () => {
     expect(service).toBeTruthy();
   });
 
+  it('should execute UI actions without logging the payload', async () => {
+    const log = spyOn(console, 'log');
+    let called = false;
+    await service.performAction({
+      ID: 'TEST', Text: 'TEST', Visibility: '', Type: 'ui',
+      Payload: { URL: 'TEST' },
+      Run: async () => { called = true; }
+    });
+    expect(called).toBe(true);
+    expect(log).not.toHaveBeenCalled();
+  });
+
   it('should allow to query for notifications', () => {
     const observer = createSpyObserver();
     service.query("updates:").subscribe(observer);
