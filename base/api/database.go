@@ -152,7 +152,7 @@ func startDatabaseWebsocketAPI(w http.ResponseWriter, r *http.Request) {
 	module.mgr.Go("database api handler", newDBAPI.handler)
 	module.mgr.Go("database api writer", newDBAPI.writer)
 
-	log.Tracer(r.Context()).Infof("api request: init websocket %s %s", r.RemoteAddr, r.RequestURI)
+	log.Tracer(r.Context()).Infof("api request: init websocket %s %s", r.RemoteAddr, requestLogTarget(r))
 }
 
 // queueMessage queues a message for sending to the client.
@@ -301,6 +301,15 @@ func (api *DatabaseAPI) Handle(msg []byte) {
 	if len(parts) != 3 {
 		api.send(nil, dbMsgTypeError, "bad request: malformed message", nil)
 		return
+	}
+
+	if LocalReadsOnly {
+		switch string(parts[1]) {
+		case "get", "query", "sub", "qsub":
+		default:
+			api.send(parts[0], dbMsgTypeError, "read-only API", nil)
+			return
+		}
 	}
 
 	switch string(parts[1]) {

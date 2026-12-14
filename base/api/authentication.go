@@ -197,7 +197,7 @@ func authenticateRequest(w http.ResponseWriter, r *http.Request, targetHandler h
 
 	// Get effective permission for request.
 	var requestPermission Permission
-	if readMethod {
+	if readMethod || localReadQuery(r) {
 		requestPermission = token.Read
 	} else {
 		requestPermission = token.Write
@@ -241,9 +241,17 @@ func authenticateRequest(w http.ResponseWriter, r *http.Request, targetHandler h
 	}
 }
 
+// A request target may include file names, search terms and credentials.
+func requestLogTarget(r *http.Request) string {
+	if LocalReadsOnly {
+		return "[local]"
+	}
+	return r.RequestURI
+}
+
 func checkAuth(w http.ResponseWriter, r *http.Request, authRequired bool) (token *AuthToken, handled bool) {
 	// Return highest possible permissions in dev mode.
-	if devMode() {
+	if !LocalReadsOnly && devMode() {
 		return &AuthToken{
 			Read:  PermitSelf,
 			Write: PermitSelf,
@@ -252,22 +260,28 @@ func checkAuth(w http.ResponseWriter, r *http.Request, authRequired bool) (token
 
 	// Database Bridge Access.
 	if r.RemoteAddr == endpointBridgeRemoteAddress {
+		if LocalReadsOnly {
+			return &AuthToken{Read: dbCompatibilityPermission, Write: NotSupported}, false
+		}
 		return &AuthToken{
 			Read:  dbCompatibilityPermission,
 			Write: dbCompatibilityPermission,
 		}, false
 	}
 
-	// Check for valid API key.
-	token = checkAPIKey(r)
-	if token != nil {
-		return token, false
-	}
+	// A stored credential must never substitute for the calling process.
+	if !LocalReadsOnly {
+		// Check for valid API key.
+		token = checkAPIKey(r)
+		if token != nil {
+			return token, false
+		}
 
-	// Check for valid session cookie.
-	token = checkSessionCookie(r)
-	if token != nil {
-		return token, false
+		// Check for valid session cookie.
+		token = checkSessionCookie(r)
+		if token != nil {
+			return token, false
+		}
 	}
 
 	// Check if an external authentication method is available.
@@ -298,6 +312,10 @@ func checkAuth(w http.ResponseWriter, r *http.Request, authRequired bool) (token
 	// Abort if no token is returned.
 	if token == nil {
 		return nil, false
+	}
+
+	if LocalReadsOnly {
+		return token, false
 	}
 
 	// Create session cookie for authenticated request.
