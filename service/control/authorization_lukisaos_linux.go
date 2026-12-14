@@ -16,10 +16,12 @@ import (
 )
 
 const (
-	pauseName   = "org.lukisaos.Firewall"
-	pausePath   = "/org/lukisaos/Firewall"
-	pauseAction = "org.lukisaos.firewall.pause-"
-	authority   = "org.freedesktop.PolicyKit1.Authority"
+	pauseName     = "org.lukisaos.Firewall"
+	pausePath     = "/org/lukisaos/Firewall"
+	pauseAction   = "org.lukisaos.firewall.pause-"
+	disableAction = "org.lukisaos.firewall.disable"
+	resumeAction  = "org.lukisaos.firewall.resume"
+	authority     = "org.freedesktop.PolicyKit1.Authority"
 )
 
 var errPauseBus = errors.New("firewall pause unavailable")
@@ -90,10 +92,12 @@ func (c *Control) servePause(parent context.Context) error {
 	}()
 	e := &pauseEndpoint{
 		ctx: ctx, state: a, bus: conn.BusObject().CallWithContext,
-		policy: conn.Object("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority").CallWithContext,
-		apply:  c.pause,
+		policy:  conn.Object("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority").CallWithContext,
+		apply:   c.pause,
+		disable: c.disableFirewall,
+		resume:  c.resume,
 	}
-	if err := conn.ExportMethodTable(map[string]any{"Pause": e.Pause}, pausePath, pauseName); err != nil {
+	if err := conn.ExportMethodTable(map[string]any{"Pause": e.Pause, "Disable": e.Disable, "Resume": e.Resume}, pausePath, pauseName); err != nil {
 		return errPauseBus
 	}
 	reply, err := conn.RequestName(pauseName, dbus.NameFlagDoNotQueue)
@@ -126,10 +130,11 @@ func (a *pauseAuthorization) senderGone(s *dbus.Signal) {
 
 type pauseCall func(context.Context, string, dbus.Flags, ...any) *dbus.Call
 type pauseEndpoint struct {
-	ctx         context.Context
-	state       *pauseAuthorization
-	bus, policy pauseCall
-	apply       func(time.Duration) error
+	ctx             context.Context
+	state           *pauseAuthorization
+	bus, policy     pauseCall
+	apply           func(time.Duration) error
+	disable, resume func() error
 }
 
 type pauseSubject struct {
@@ -142,37 +147,73 @@ func (e *pauseEndpoint) connected(ctx context.Context, sender dbus.Sender) bool 
 	return e.bus(ctx, "org.freedesktop.DBus.NameHasOwner", 0, string(sender)).Store(&present) == nil && present
 }
 
-func (e *pauseEndpoint) authorized(ctx context.Context, sender dbus.Sender, seconds uint32) bool {
-	id := rand.Text()
+// Vor und nach dem Dialog muss dieselbe Aktion für denselben Busabsender
+// eine Bestätigung erfordern. Eine pauschale oder gespeicherte Freigabe
+// genügt nicht. Die Richtlinie verlangt auth_admin ohne Zwischenspeicherung.
+func (e *pauseEndpoint) authorized(ctx context.Context, sender dbus.Sender, action string) bool {
 	subject := pauseSubject{"system-bus-name", map[string]dbus.Variant{"name": dbus.MakeVariant(string(sender))}}
-	var result struct {
-		Allowed, Challenge bool
-		Details            map[string]string
-	}
 	const allowUserInteraction = uint32(1)
-	// Separate Aktionen binden die Dauer an den Text im geschützten Systemdialog.
-	action := pauseAction + strconv.Itoa(int(seconds/60))
-	err := e.policy(ctx, authority+".CheckAuthorization", 0, subject, action, map[string]string{}, allowUserInteraction, id).Store(&result)
-	if ctx.Err() != nil {
-		// Cancelling a local Go call alone does not dismiss a polkit prompt.
-		cleanup, stop := context.WithTimeout(context.Background(), time.Second)
-		defer stop()
-		e.policy(cleanup, authority+".CancelCheckAuthorization", dbus.FlagNoAutoStart, id)
-		return false
+	for _, flags := range []uint32{0, allowUserInteraction, 0} {
+		if ctx.Err() != nil {
+			return false
+		}
+		id := rand.Text()
+		var result struct {
+			Allowed, Challenge bool
+			Details            map[string]string
+		}
+		err := e.policy(ctx, authority+".CheckAuthorization", 0, subject, action, map[string]string{}, flags, id).Store(&result)
+		if ctx.Err() != nil {
+			// Die lokale Abbruchmeldung allein beendet den Polkit-Dialog nicht.
+			cleanup, stop := context.WithTimeout(context.Background(), time.Second)
+			defer stop()
+			e.policy(cleanup, authority+".CancelCheckAuthorization", dbus.FlagNoAutoStart, id)
+			return false
+		}
+		interactive := flags == allowUserInteraction
+		if err != nil || result.Allowed != interactive || result.Challenge == interactive {
+			return false
+		}
+		// Polkit liefert bei gespeicherten Rechten unter anderem "1" oder "true".
+		for _, key := range []string{"polkit.temporary_authorization_id", "polkit.dismissed", "polkit.retains_authorization_after_challenge"} {
+			if result.Details[key] != "" {
+				return false
+			}
+		}
 	}
-	return err == nil && result.Allowed && !result.Challenge &&
-		result.Details["polkit.temporary_authorization_id"] == "" && result.Details["polkit.dismissed"] == "" &&
-		result.Details["polkit.retains_authorization_after_challenge"] != "true"
+	return true
 }
 
-// Pause exports exactly Pause(u) -> (). The bus supplies sender and msg.
-// Check the original argument type before accepting a godbus conversion.
 func (e *pauseEndpoint) Pause(sender dbus.Sender, msg dbus.Message, seconds uint32) *dbus.Error {
+	// Ursprünglichen Typ prüfen, bevor eine Konvertierung von godbus greift.
+	if len(msg.Body) != 1 || msg.Body[0] != seconds || (seconds != 300 && seconds != 900 && seconds != 3600) {
+		return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", nil)
+	}
+	action := pauseAction + strconv.Itoa(int(seconds/60))
+	return e.request(sender, msg, action, func() error { return e.apply(time.Duration(seconds) * time.Second) })
+}
+
+func (e *pauseEndpoint) Disable(sender dbus.Sender, msg dbus.Message) *dbus.Error {
+	if len(msg.Body) != 0 {
+		return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", nil)
+	}
+	return e.request(sender, msg, disableAction, e.disable)
+}
+
+// Nur das manuelle Fortsetzen benötigt eine neue Freigabe.
+// Der interne Ablauf einer befristeten Pause bleibt unabhängig vom Bus.
+func (e *pauseEndpoint) Resume(sender dbus.Sender, msg dbus.Message) *dbus.Error {
+	if len(msg.Body) != 0 {
+		return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", nil)
+	}
+	return e.request(sender, msg, resumeAction, e.resume)
+}
+
+func (e *pauseEndpoint) request(sender dbus.Sender, msg dbus.Message, action string, apply func() error) *dbus.Error {
 	denied := dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", nil)
-	if !strings.HasPrefix(string(sender), ":") || len(sender) < 2 ||
+	if apply == nil || !strings.HasPrefix(string(sender), ":") || len(sender) < 2 ||
 		msg.Flags&dbus.FlagAllowInteractiveAuthorization == 0 || msg.Flags&dbus.FlagNoReplyExpected != 0 ||
-		msg.Headers[dbus.FieldDestination].Value() != pauseName || msg.Headers[dbus.FieldInterface].Value() != pauseName ||
-		len(msg.Body) != 1 || msg.Body[0] != seconds || (seconds != 300 && seconds != 900 && seconds != 3600) {
+		msg.Headers[dbus.FieldDestination].Value() != pauseName || msg.Headers[dbus.FieldInterface].Value() != pauseName {
 		return denied
 	}
 	a := e.state
@@ -190,14 +231,14 @@ func (e *pauseEndpoint) Pause(sender dbus.Sender, msg dbus.Message, seconds uint
 		a.sender, a.abort = "", nil
 		a.mu.Unlock()
 	}()
-	if ctx.Err() != nil || !e.connected(ctx, sender) || !e.authorized(ctx, sender, seconds) || !e.connected(ctx, sender) {
+	if ctx.Err() != nil || !e.connected(ctx, sender) || !e.authorized(ctx, sender, action) || !e.connected(ctx, sender) {
 		return denied
 	}
 	// Serialize the final decision with shutdown. Never hold this lock while
 	// waiting for an interactive authentication.
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if ctx.Err() != nil || e.apply(time.Duration(seconds)*time.Second) != nil {
+	if ctx.Err() != nil || apply() != nil {
 		return denied
 	}
 	return nil

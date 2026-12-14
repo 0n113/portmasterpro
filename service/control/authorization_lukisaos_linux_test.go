@@ -59,7 +59,7 @@ func TestLukisaOSPauseFreshAuthorization(t *testing.T) {
 			t.Fatal("wrong policy call")
 		}
 		s := args[0].(pauseSubject)
-		if s.Kind != "system-bus-name" || len(s.Details) != 1 || s.Details["name"].Value() != string(testSender) || args[1] != "org.lukisaos.firewall."+actions[len(applied)] || args[3] != uint32(1) {
+		if s.Kind != "system-bus-name" || len(s.Details) != 1 || s.Details["name"].Value() != string(testSender) || args[1] != "org.lukisaos.firewall."+actions[len(applied)] || args[3] != []uint32{0, 1, 0}[len(ids)%3] {
 			t.Error("wrong subject, action or flags")
 		}
 		if _, ok := ctx.Deadline(); !ok {
@@ -70,14 +70,15 @@ func TestLukisaOSPauseFreshAuthorization(t *testing.T) {
 			t.Error("reused cancellation ID")
 		}
 		ids[id] = true
-		return testDecision(true, false, map[string]string{})
+		interactive := args[3] == uint32(1)
+		return testDecision(interactive, !interactive, map[string]string{})
 	}
 	endpoint.apply = func(d time.Duration) error { applied = append(applied, d); return nil }
 	for i, seconds := range []uint32{300, 900, 3600, 300} {
 		if err := endpoint.Pause(testSender, pauseMessage(seconds), seconds); err != nil {
 			t.Fatal(err)
 		}
-		if len(applied) != i+1 || applied[i] != time.Duration(seconds)*time.Second || len(ids) != i+1 {
+		if len(applied) != i+1 || applied[i] != time.Duration(seconds)*time.Second || len(ids) != 3*(i+1) {
 			t.Fatal("missing fresh decision or wrong duration")
 		}
 	}
@@ -119,9 +120,17 @@ func TestLukisaOSPauseFailClosed(t *testing.T) {
 		testDecision(false, false, nil), testDecision(false, true, nil), testDecision(true, true, nil),
 		testDecision(true, false, map[string]string{"polkit.temporary_authorization_id": "TEST"}),
 		testDecision(true, false, map[string]string{"polkit.dismissed": "true"}),
+		testDecision(true, false, map[string]string{"polkit.retains_authorization_after_challenge": "true"}),
+		testDecision(true, false, map[string]string{"polkit.retains_authorization_after_challenge": "1"}),
+		testDecision(true, false, map[string]string{"polkit.retains_authorization_after_challenge": "TEST"}),
 	} {
 		e := testPauseEndpoint(t)
-		e.policy = func(context.Context, string, dbus.Flags, ...any) *dbus.Call { return answer }
+		e.policy = func(_ context.Context, _ string, _ dbus.Flags, args ...any) *dbus.Call {
+			if args[3] == uint32(0) {
+				return testDecision(false, true, nil)
+			}
+			return answer
+		}
 		if err := e.Pause(testSender, pauseMessage(300), 300); err == nil || len(err.Body) != 0 {
 			t.Fatal("invalid decision accepted or details exposed")
 		}
@@ -138,7 +147,10 @@ func TestLukisaOSPauseOwnerCheck(t *testing.T) {
 			return &dbus.Call{Body: []any{checks != goneAt}}
 		}
 		if goneAt == 2 {
-			e.policy = func(context.Context, string, dbus.Flags, ...any) *dbus.Call { return testDecision(true, false, nil) }
+			e.policy = func(_ context.Context, _ string, _ dbus.Flags, args ...any) *dbus.Call {
+				interactive := args[3] == uint32(1)
+				return testDecision(interactive, !interactive, nil)
+			}
 		}
 		if e.Pause(testSender, pauseMessage(300), 300) == nil || checks != goneAt {
 			t.Fatal("missing owner check")
@@ -163,6 +175,9 @@ func TestLukisaOSPauseCancellation(t *testing.T) {
 			e.policy = func(ctx context.Context, method string, _ dbus.Flags, args ...any) *dbus.Call {
 				switch method {
 				case "org.freedesktop.PolicyKit1.Authority.CheckAuthorization":
+					if args[3] == uint32(0) {
+						return testDecision(false, true, nil)
+					}
 					id = args[4].(string)
 					close(asked)
 					<-ctx.Done()
@@ -184,6 +199,16 @@ func TestLukisaOSPauseCancellation(t *testing.T) {
 			if e.Pause(testSender, pauseMessage(900), 900) == nil {
 				t.Fatal("parallel request")
 			}
+			msg := pauseMessage(0)
+			msg.Body = nil
+			e.disable = func() error { t.Error("gleichzeitiges Ausschalten"); return nil }
+			if e.Disable(testSender, msg) == nil {
+				t.Fatal("Ausschalten trotz offener Rückfrage")
+			}
+			e.resume = func() error { t.Error("gleichzeitiges Fortsetzen"); return nil }
+			if e.Resume(testSender, msg) == nil {
+				t.Fatal("Fortsetzen trotz offener Rückfrage")
+			}
 			switch reason {
 			case "stop":
 				c := &Control{}
@@ -201,5 +226,87 @@ func TestLukisaOSPauseCancellation(t *testing.T) {
 				t.Fatal("blocked cancellation")
 			}
 		})
+	}
+}
+
+// Eine stille Erlaubnis ist keine frische Bestätigung, auch ohne temporäre ID.
+func TestLukisaOSPauseRejectsImplicitGrant(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		decision *dbus.Call
+	}{
+		{"pauschal", testDecision(true, false, nil)},
+		{"gespeichert", testDecision(true, false, map[string]string{"polkit.temporary_authorization_id": "TEST"})},
+		{"Challenge mit Speicherung", testDecision(false, true, map[string]string{"polkit.retains_authorization_after_challenge": "1"})},
+		{"Speicherung beim Erfolg", testDecision(true, false, map[string]string{"polkit.retains_authorization_after_challenge": "1"})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := testPauseEndpoint(t)
+			e.policy = func(_ context.Context, _ string, _ dbus.Flags, args ...any) *dbus.Call {
+				if args[3] != uint32(0) {
+					t.Error("ausdrückliche Rückfrage war nicht erforderlich")
+				}
+				return tc.decision
+			}
+			if e.Pause(testSender, pauseMessage(300), 300) == nil {
+				t.Fatal("unbestätigte Pause")
+			}
+		})
+	}
+}
+
+// Eine während des Dialogs hinzugekommene Pauschalregel oder temporäre
+// Berechtigung muss noch vor der Ausführung auffallen.
+func TestLukisaOSDisableAndResumeFreshAuthorization(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                  string
+		before, dialog, after *dbus.Call
+		steps                 int
+		enabled               bool
+	}{
+		{"pauschal", testDecision(true, false, nil), nil, nil, 1, false},
+		{"gespeicherte Rechte", testDecision(false, true, map[string]string{"polkit.retains_authorization_after_challenge": "1"}), nil, nil, 1, false},
+		{"abgelehnt", nil, testDecision(false, false, nil), nil, 2, false},
+		{"vermerkt", nil, testDecision(true, false, map[string]string{"polkit.retains_authorization_after_challenge": "1"}), nil, 2, false},
+		{"nachträglich pauschal", nil, nil, testDecision(true, false, nil), 3, false},
+		{"nachträglich gespeichert", nil, nil, testDecision(false, true, map[string]string{"polkit.retains_authorization_after_challenge": "true"}), 3, false},
+		{"erneute Bestätigung erforderlich", nil, nil, nil, 3, true},
+	} {
+		for _, action := range []string{"disable", "resume"} {
+			t.Run(tc.name+"/"+action, func(t *testing.T) {
+				e := testPauseEndpoint(t)
+				count := 0
+				e.policy = func(_ context.Context, _ string, _ dbus.Flags, args ...any) *dbus.Call {
+					if count >= 3 || args[1] != "org.lukisaos.firewall."+action || args[3] != []uint32{0, 1, 0}[count] {
+						t.Fatal("falsche Aktion oder Reihenfolge")
+					}
+					result := []*dbus.Call{tc.before, tc.dialog, tc.after}[count]
+					count++
+					if result != nil {
+						return result
+					}
+					return testDecision(count == 2, count != 2, nil)
+				}
+				applied := false
+				invoke := e.Disable
+				apply := func() error { applied = true; return nil }
+				if action == "disable" {
+					e.disable = apply
+				} else {
+					invoke = e.Resume
+					e.resume = apply
+				}
+				msg := pauseMessage(300)
+				if invoke(testSender, msg) == nil || count != 0 {
+					t.Fatal("unnötige Dauer akzeptiert")
+				}
+				msg.Body = nil
+				if err := invoke(testSender, msg); (err == nil) != tc.enabled || applied != tc.enabled || count != tc.steps {
+					t.Fatalf("falsche Entscheidung nach %d Schritten", count)
+				}
+			})
+		}
 	}
 }

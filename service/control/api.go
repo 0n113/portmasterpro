@@ -85,6 +85,10 @@ func (c *Control) handlePause(r *api.Request) (msg string, err error) {
 }
 
 func (c *Control) handleResume(_ *api.Request) (msg string, err error) {
+	if localPause {
+		return "Administrator confirmation required", api.ErrorWithStatus(
+			errors.New("use the system authorization dialog to resume"), http.StatusForbidden)
+	}
 	c.mgr.Info("Received Resume action request")
 
 	if err := c.resume(); err != nil {

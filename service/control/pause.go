@@ -39,7 +39,7 @@ func (c *Control) pause(duration time.Duration) (retErr error) {
 		if c.instance.IsShuttingDown() {
 			return errors.New("system is shutting down")
 		}
-		if err := beginLocalPause(duration); err != nil {
+		if err := c.beginLocalPause(duration); err != nil {
 			return err
 		}
 		c.stopResumeWorker()
@@ -101,9 +101,7 @@ func (c *Control) doResume(wc *mgr.WorkerCtx) (superseded bool, retErr error) {
 	c.stopResumeWorker()
 
 	if localPause {
-		c.endLocalPause()
-		c.pauseInfo.Interception = false
-		return false, nil
+		return false, c.resumeLocalFilter()
 	}
 	if c.pauseInfo.Interception {
 		if err := c.instance.InterceptionGroup().Start(); err != nil {
@@ -153,7 +151,7 @@ func (c *Control) startResumeWorker(duration time.Duration) {
 				return nil
 			case <-ticker.C:
 				// Check wall-clock time.
-				if time.Now().Round(0).After(deadline) {
+				if (localPause && !LocalPauseActive()) || (!localPause && time.Now().Round(0).After(deadline)) {
 					needToAutoResume = true
 				}
 			case <-timer.C:
@@ -209,13 +207,22 @@ func (c *Control) updateStatesAndNotify() {
 	title := "Portmaster paused"
 	message := fmt.Sprintf("%s until %v", title, c.pauseInfo.TillTime.Format(time.TimeOnly))
 
+	if localPause {
+		title = "Firewall pausiert"
+		message = "Ungefilterte Verbindungen bis " + c.pauseInfo.TillTime.Format(time.TimeOnly)
+		if c.pauseInfo.Disabled {
+			title = "Firewall aus"
+			message = "Ungefilterte Verbindungen bis zum Einschalten oder Neustart des Firewall-Dienstes."
+		}
+	}
+	info := c.pauseInfo
 	c.pauseNotification = &notifications.Notification{
 		EventID:      "control:paused",
 		Type:         notifications.Warning,
 		Title:        title,
 		Message:      message,
 		ShowOnSystem: false, // TODO: Before enabling, ensure that UI client (Tauri implementation) supports ActionTypeWebhook.
-		EventData:    &c.pauseInfo,
+		EventData:    &info,
 		AvailableActions: []*notifications.Action{
 			{
 				Text: "Resume",
@@ -228,6 +235,11 @@ func (c *Control) updateStatesAndNotify() {
 		},
 	}
 
+	if localPause {
+		// Wieder einschalten ausschließlich über die bestätigte D-Bus-Aktion.
+		c.pauseNotification.AvailableActions = []*notifications.Action{}
+		c.pauseNotification.ShowOnSystem = true
+	}
 	notifications.Notify(c.pauseNotification)
 	c.pauseNotification.SyncWithState(c.states)
 }
@@ -247,12 +259,16 @@ func (c *Control) updateStatesAndNotifyError(errDescription string, err error) {
 	// (and thereby orphan) the pause notification, which stays valid while the
 	// pause state is unchanged.
 	c.deleteErrorNotification()
+	info := c.pauseInfo
 	c.errorNotification = &notifications.Notification{
 		EventID:   "control:error",
 		Type:      notifications.Error,
 		Title:     errDescription,
 		Message:   err.Error(),
-		EventData: &c.pauseInfo,
+		EventData: &info,
+	}
+	if localPause {
+		c.errorNotification.AvailableActions = []*notifications.Action{}
 	}
 	notifications.Notify(c.errorNotification)
 	c.errorNotification.SyncWithState(c.states)

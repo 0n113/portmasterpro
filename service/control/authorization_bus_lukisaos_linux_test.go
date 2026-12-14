@@ -47,18 +47,23 @@ func TestLukisaOSPausePrivateBus(t *testing.T) {
 		Allowed, Challenge bool
 		Details            map[string]string
 	}
-	var grant, hold atomic.Bool
+	var grant, hold, silent atomic.Bool
+	var expected atomic.Value
+	expected.Store("org.lukisaos.firewall.pause-5")
 	asked, canceled := make(chan string, 1), make(chan string, 1)
 	abort := func(id string) *dbus.Error { canceled <- id; return nil }
 	var requests atomic.Int32
 	check := func(sender dbus.Sender, msg dbus.Message, subject pauseSubject, action string, _ map[string]string, flags uint32, id string) (decision, *dbus.Error) {
-		requests.Add(1)
 		caller, _ := subject.Details["name"].Value().(string)
 		if msg.Headers[dbus.FieldSignature].Value() != dbus.SignatureOf(subject, action, map[string]string{}, flags, id) ||
 			subject.Kind != "system-bus-name" || !strings.HasPrefix(caller, ":") || caller == string(sender) ||
-			action != "org.lukisaos.firewall.pause-5" || flags != 1 || id == "" {
+			action != expected.Load() || flags > 1 || id == "" {
 			return decision{}, dbus.NewError("org.freedesktop.DBus.Error.InvalidArgs", nil)
 		}
+		if flags == 0 {
+			return decision{silent.Load(), !silent.Load(), map[string]string{}}, nil
+		}
+		requests.Add(1)
 		if hold.Load() {
 			asked <- id
 			<-ctx.Done()
@@ -96,40 +101,80 @@ func TestLukisaOSPausePrivateBus(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	command := func(ctx context.Context, interactive bool, seconds string) *exec.Cmd {
-		args := []string{"call", "--system", "--timeout", "5", "--dest", "org.lukisaos.Firewall", "--object-path", "/org/lukisaos/Firewall", "--method", "org.lukisaos.Firewall.Pause"}
+	command := func(ctx context.Context, interactive bool, member, seconds string) *exec.Cmd {
+		method := "org.lukisaos.Firewall." + member
+		args := []string{"call", "--system", "--timeout", "5", "--dest", "org.lukisaos.Firewall", "--object-path", "/org/lukisaos/Firewall", "--method", method}
 		if interactive {
 			args = append(args, "--interactive")
 		}
-		return exec.CommandContext(ctx, "gdbus", append(args, "uint32 "+seconds)...)
+		if seconds != "" {
+			args = append(args, "uint32 "+seconds)
+		}
+		return exec.CommandContext(ctx, "gdbus", args...)
 	}
-	call := func(interactive bool, seconds string) (string, error) {
-		output, err := command(ctx, interactive, seconds).CombinedOutput()
+	call := func(interactive bool, member, seconds string) (string, error) {
+		output, err := command(ctx, interactive, member, seconds).CombinedOutput()
 		return strings.TrimSpace(string(output)), err
 	}
-	if _, err := call(false, "300"); err == nil || requests.Load() != 0 || LocalPauseActive() {
+	if _, err := call(false, "Pause", "300"); err == nil || requests.Load() != 0 || LocalPauseActive() {
 		t.Fatal("fehlendes Interaktionsflag akzeptiert")
 	}
-	if _, err := call(true, "301"); err == nil || requests.Load() != 0 || LocalPauseActive() {
+	if _, err := call(true, "Pause", "301"); err == nil || requests.Load() != 0 || LocalPauseActive() {
 		t.Fatal("ungültige Dauer akzeptiert")
 	}
-	if text, err := call(true, "300"); err == nil || !strings.Contains(text, "AccessDenied") || requests.Load() != 1 || LocalPauseActive() {
+	if text, err := call(true, "Pause", "300"); err == nil || !strings.Contains(text, "AccessDenied") || requests.Load() != 1 || LocalPauseActive() {
 		t.Fatalf("Ablehnung fehlt, Anfragen %d", requests.Load())
 	}
 	grant.Store(true)
-	if text, err := call(true, "300"); err != nil || text != "()" || requests.Load() != 2 || !LocalPauseActive() {
+	if text, err := call(true, "Pause", "300"); err != nil || text != "()" || requests.Load() != 2 || !LocalPauseActive() {
 		t.Fatalf("Pause(u) fehlgeschlagen, Anfragen %d", requests.Load())
 	}
 	if err := c.resume(); err != nil || LocalPauseActive() {
 		t.Fatal("Pause blieb aktiv")
 	}
 
+	expected.Store("org.lukisaos.firewall.disable")
+	if _, err := call(false, "Disable", ""); err == nil || requests.Load() != 2 || LocalPauseActive() {
+		t.Fatal("Aus ohne Interaktionsflag")
+	}
+	silent.Store(true)
+	if _, err := call(true, "Disable", ""); err == nil || requests.Load() != 2 || LocalPauseActive() {
+		t.Fatal("Aus mit pauschaler Freigabe")
+	}
+	silent.Store(false)
+	grant.Store(false)
+	if _, err := call(true, "Disable", ""); err == nil || requests.Load() != 3 || LocalPauseActive() {
+		t.Fatal("Aus trotz Ablehnung")
+	}
+	grant.Store(true)
+	if text, err := call(true, "Disable", ""); err != nil || text != "()" || requests.Load() != 4 || !LocalFirewallDisabled() || !LocalPauseActive() {
+		t.Fatal("Disable() fehlgeschlagen")
+	}
+	expected.Store("org.lukisaos.firewall.resume")
+	if _, err := call(false, "Resume", ""); err == nil || requests.Load() != 4 || !LocalFirewallDisabled() {
+		t.Fatal("Fortsetzen ohne Interaktionsflag")
+	}
+	grant.Store(false)
+	if _, err := call(true, "Resume", ""); err == nil || requests.Load() != 5 || !LocalFirewallDisabled() {
+		t.Fatal("Fortsetzen trotz Ablehnung")
+	}
+	grant.Store(true)
+	expected.Store("org.lukisaos.firewall.pause-5")
+	if text, err := call(true, "Pause", "300"); err != nil || text != "()" || requests.Load() != 6 || !LocalPauseActive() || LocalFirewallDisabled() {
+		t.Fatal("Wechsel von Aus zu Pause fehlgeschlagen")
+	}
+	expected.Store("org.lukisaos.firewall.resume")
+	if text, err := call(true, "Resume", ""); err != nil || text != "()" || requests.Load() != 7 || LocalPauseActive() || LocalFirewallDisabled() {
+		t.Fatal("Fortsetzen fehlgeschlagen")
+	}
+	expected.Store("org.lukisaos.firewall.pause-5")
+
 	// Der Client verschwindet während der Rückfrage. Der Abbruch muss
 	// genau die noch offene Anfrage erreichen.
 	hold.Store(true)
 	clientCtx, stopClient := context.WithCancel(ctx)
 	defer stopClient()
-	cmd := command(clientCtx, true, "300")
+	cmd := command(clientCtx, true, "Pause", "300")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
