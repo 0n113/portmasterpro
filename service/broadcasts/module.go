@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/safing/portmaster/base/api"
 	"github.com/safing/portmaster/base/database"
 	"github.com/safing/portmaster/service/mgr"
 	"github.com/safing/portmaster/service/updates"
@@ -44,6 +45,10 @@ var (
 )
 
 func prep() error {
+	// Die Systemausgabe nutzt nur Filterlisten und GeoIP aus dem Intel-Index.
+	if api.LocalReadsOnly {
+		return nil
+	}
 	// Register API endpoints.
 	if err := registerAPIEndpoints(); err != nil {
 		return err
@@ -53,6 +58,9 @@ func prep() error {
 }
 
 func start() error {
+	if api.LocalReadsOnly {
+		return nil
+	}
 	// Ensure the install info is up to date.
 	ensureInstallInfo()
 
