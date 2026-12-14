@@ -74,13 +74,20 @@ jobs:
     - name: Einstellungen, Aufrufer, Paketübergabe und bestätigte Pause mit Attrappen prüfen
       run: |
         set -euo pipefail
-        go test -mod=readonly -tags=lukisaos,pause_bus_test -short -timeout=90s -count=1 -v \
-          -run '^Test(LukisaOS|APIRequestLogging$|Handover|ResumeDNS|ResetLocalFilterState|ValidateArtifactFilename$|ParseIndexVerifiesSignature$)' ./base/api ./service ./service/control ./service/core ./service/compat \
+        # Der reguläre netenv-Teststart öffnet selbst API und Aktualisierungsdienst.
+        test -f service/netenv/init_test.go
+        python3 -I -c 'import json, os; print(json.dumps({"Replace": {os.path.abspath("service/netenv/init_test.go"): ""}}))' >"$RUNNER_TEMP/netenv.json"
+        go test -mod=readonly -overlay="$RUNNER_TEMP/netenv.json" -tags=lukisaos,pause_bus_test -short -timeout=90s -count=1 -v \
+          -run '^Test(LukisaOS|APIRequestLogging$|ListIndexRefresh$|ListUpdateCandidates$|Handover|ResumeDNS|ResetLocalFilterState|ValidateArtifactFilename$|ParseIndexVerifiesSignature$)' ./base/api ./service ./service/control ./service/core ./service/compat \
           ./service/firewall ./service/firewall/interception ./service/firewall/interception/nfq \
-          ./service/nameserver ./service/interop ./service/updates | tee "$RUNNER_TEMP/ergebnisse"
+          ./service/nameserver ./service/interop ./service/updates ./service/broadcasts ./service/netenv ./service/intel/filterlists | tee "$RUNNER_TEMP/ergebnisse"
         for fall in LukisaOSImageUpdates LukisaOSInstalledIdentity LukisaOSPausePrivateBus \
                     APIRequestLogging LukisaOSInteropPing LukisaOSIntelInvalidIndex LukisaOSIntelRepair \
                     LukisaOSIntelChangedFile LukisaOSIntelRollback LukisaOSIntelImageScan \
+                    LukisaOSLocation LukisaOSPortalPort LukisaOSBroadcastsDisabled \
+                    LukisaOSIntelDownloadSelection LukisaOSIntelLocalSelection LukisaOSIntelCacheSelection \
+                    LukisaOSIntelInvalidSelection LukisaOSIntelOrigin LukisaOSIntelOrdinaryDownload \
+                    ListIndexRefresh ListUpdateCandidates \
                     LukisaOSColdRecovery LukisaOSColdRecoveryErrors LukisaOSPauseFinalOwner \
                     LukisaOSNoImplicitApproval LukisaOSPauseSlowReset LukisaOSPauseExpiredDuringReset \
                     LukisaOSOwnerLostBeforeStateChange LukisaOSPauseDNSWechselBeiAbfrage \
