@@ -224,19 +224,18 @@ func activateNfqueueFirewall() error {
 			return err
 		}
 		log.Infof("interception: lukisaOS will re-arm the boot guard when the core stops")
-	}
-	if err := activateIPTables(iptables.ProtocolIPv4, v4rules, v4once, v4chains, false); err != nil {
-		return err
-	}
-
-	if interceptIPv6() {
-		if err := activateIPTables(iptables.ProtocolIPv6, v6rules, v6once, v6chains, false); err != nil {
+		if err := prepareAndLink(guardFamilies(), false); err != nil {
 			return err
 		}
-	}
-
-	// The Portmaster rules are in place, the boot guard is not needed anymore.
-	if !keepBootGuard {
+	} else {
+		if err := activateIPTables(iptables.ProtocolIPv4, v4rules, v4once, v4chains, false); err != nil {
+			return err
+		}
+		if interceptIPv6() {
+			if err := activateIPTables(iptables.ProtocolIPv6, v6rules, v6once, v6chains, false); err != nil {
+				return err
+			}
+		}
 		if removed, err := removeBootGuard(); err != nil {
 			log.Warningf("interception: could not fully remove boot guard: %s", err)
 		} else if removed {
@@ -250,7 +249,9 @@ func activateNfqueueFirewall() error {
 	// Remove stale conntrack entries carrying Portmaster marks.
 	// This is required to prevent conflicts with existing entries if Portmaster was not cleanly stopped,
 	// and to ensure a clean state on firewall activation.
-	_ = nfq.DeleteAllMarkedConnection()
+	if err := nfq.DeleteMarkedAtHandover(interceptIPv6(), false); err != nil && keepBootGuard {
+		return fmt.Errorf("interception: alte Verbindungsmarken beim Start: %w", err)
+	}
 
 	// Force re-evaluation of connections that bypassed Portmaster while it was
 	// stopped or paused. Without this, DNAT rules (SPN, Split-Tunneling) would
@@ -260,7 +261,9 @@ func activateNfqueueFirewall() error {
 	// NOTE: This will disconnect all existing non-loopback connections with mark=0!
 	//
 	// TODO: normally, this is only necessary when DNAT-based routing features are active (e.g. SPN, Split-Tunneling)
-	_ = nfq.DeleteUnmarkedConnections()
+	if err := nfq.DeleteUnmarkedAtStart(interceptIPv6()); err != nil && keepBootGuard {
+		return fmt.Errorf("interception: unmarkierte Verbindungen beim Start: %w", err)
+	}
 
 	return nil
 }
@@ -301,7 +304,9 @@ func deactivateNfqueueFirewall(maintainGuard bool) error {
 		}
 	}
 
-	_ = nfq.DeleteAllMarkedConnection()
+	if err := nfq.DeleteMarkedAtHandover(interceptIPv6(), true); err != nil && keepBootGuard {
+		result = multierror.Append(result, fmt.Errorf("interception: alte Verbindungsmarken beim Abbau: %w", err))
+	}
 	nfq.TeardownNFCT()
 
 	if keepBootGuard && !maintainGuard && result != nil {
@@ -341,7 +346,7 @@ func activateIPTables(protocol iptables.Protocol, rules, once, chains []string, 
 				if err := tbls.NewChain(splittedRule[0], splittedRule[1]); err != nil {
 					return err
 				}
-			} else if err := repairGuardChain(tbls, splittedRule[1]); err != nil {
+			} else if err := repairGuardChain(tbls, splittedRule[1], rules); err != nil {
 				return err
 			}
 			continue
@@ -505,6 +510,13 @@ func deactivateIPTables(protocol iptables.Protocol, rules, chains []string) erro
 
 	for _, rule := range rules {
 		splittedRule := strings.Split(rule, " ")
+		if keepBootGuard {
+			table, chain, spec := splittedRule[0], splittedRule[1], splittedRule[2:]
+			if err := errors.Join(deleteRuleCopies(tbls, table, chain, temporaryJump(spec)), deleteRuleCopies(tbls, table, chain, spec)); err != nil {
+				multierr = multierror.Append(multierr, err)
+			}
+			continue
+		}
 		ok, err := tbls.Exists(splittedRule[0], splittedRule[1], splittedRule[2:]...)
 		if err != nil {
 			multierr = multierror.Append(multierr, err)
@@ -514,6 +526,10 @@ func deactivateIPTables(protocol iptables.Protocol, rules, chains []string) erro
 				multierr = multierror.Append(multierr, err)
 			}
 		}
+	}
+
+	if keepBootGuard && multierr != nil {
+		return multierr // Do not flush chains whose hooks may still be linked.
 	}
 
 	for _, chain := range chains {

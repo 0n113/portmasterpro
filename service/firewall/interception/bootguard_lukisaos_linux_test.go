@@ -38,9 +38,11 @@ func fakeGuardTools(t *testing.T) func() string {
 	t.Setenv("TEST_REJECT", "")
 	t.Setenv("TEST_CORE", "")
 	t.Setenv("TEST_BROKEN", "")
+	t.Setenv("TEST_DUPLICATE", "")
 	const script = `#!/bin/sh
 echo "${0##*/} $*" >>"$TEST_LOG"
 fallback="$TEST_LOG.${0##*/}.$4"
+deleted="$TEST_LOG.deleted.${0##*/}.$2.$4.${6:-}"
 if [ -n "$TEST_REJECT" ]; then
   case "${0##*/} $*" in *"$TEST_REJECT"*) echo "TEST No such file or directory" >&2; exit 2 ;; esac
 fi
@@ -53,10 +55,24 @@ case "$*" in
     if test -e "$fallback"; then ! test -s "$fallback"; else test -n "$TEST_FALLBACK"; fi ;;
   *"-D "*"--comment PORTMASTER-BOOT-FALLBACK "*) echo gone >"$fallback" ;;
   *"-I "*"--comment PORTMASTER-BOOT-FALLBACK "*) test "${0##*/}" != "$TEST_FAIL" && : >"$fallback" ;;
-  *"-S PORTMASTER-BOOT-IN "*)
-    if [ -n "$TEST_BROKEN" ]; then
+  *"-S PORTMASTER-BOOT-"*)
+    [ -n "$TEST_PRESENT" ] || exit 0
+    if [ "$4" = PORTMASTER-BOOT-IN ] && [ "$TEST_BROKEN" = extra ]; then
+      echo "-A PORTMASTER-BOOT-IN -j ACCEPT"
+      echo "-A PORTMASTER-BOOT-IN -j DROP"
+    elif [ "$4" = PORTMASTER-BOOT-IN ] && [ "$TEST_BROKEN" = empty ]; then
+      echo "-N $4"
+    elif [ "$4" = PORTMASTER-BOOT-IN ] && [ "$TEST_BROKEN" = yes ]; then
       echo "-A PORTMASTER-BOOT-IN -j DROP"
       echo "-A PORTMASTER-BOOT-IN -i lo -j ACCEPT"
+    else
+      if [ "$4" != PORTMASTER-BOOT-FWD ]; then
+        if [ "$4" = PORTMASTER-BOOT-OUT ]; then echo "-A $4 -o lo -j ACCEPT"
+        elif [ -z "$TEST_MISSING" ]; then echo "-A $4 -i lo -j ACCEPT"; fi
+        if [ "${0##*/}" = ip6tables ]; then echo "-A $4 -p icmpv6 -j ACCEPT"; fi
+        echo "-A $4 -p udp -m udp --sport 67 --dport 68 -j ACCEPT"
+      fi
+      echo "-A $4 -j DROP"
     fi ;;
   *"-S INPUT "*|*"-S OUTPUT "*|*"-S FORWARD "*|*"-S POSTROUTING "*)
     [ -n "$TEST_PRESENT" ] || exit 0
@@ -65,6 +81,7 @@ case "$*" in
     [ "$TEST_MOVED" != "$4" ] || echo "-A $4 -j TEST"
     if [ "$2" = filter ]; then
       echo "-A $4 -j PORTMASTER-BOOT-$dst"
+      if [ "$TEST_DUPLICATE" = both ]; then echo "-A $4 -j PORTMASTER-BOOT-$dst"; fi
       target=PORTMASTER-FILTER
     elif [ "$2" = nat ]; then target=PORTMASTER-REDIRECT
     elif [ "$4" = POSTROUTING ]; then target=PORTMASTER-ENFORCE
@@ -74,8 +91,21 @@ case "$*" in
     if [ "$TEST_CORE" = conditional ] && [ "${0##*/}" = ip6tables ] && [ "$4" = FORWARD ]; then
       echo "-A $4 -p udp -j $target"
     elif [ -n "$TEST_CORE" ]; then echo "-A $4 -j $target"; fi
+    if [ -n "$TEST_DUPLICATE" ]; then
+      echo "-A $4 -j $target"
+      echo "-A $4 -m comment --comment TEMPORARY_RULE -j $target"
+    fi
     ;;
-  *"-C PORTMASTER-BOOT-IN -i lo "*) test -n "$TEST_PRESENT" && test -z "$TEST_MISSING" ;;
+  *"-C "*" -j PORTMASTER-"*)
+    if [ "$5" = -m ]; then
+      test -n "$TEST_DUPLICATE" && ! test -e "$deleted.temp"
+    else test -n "$TEST_PRESENT" && ! test -e "$deleted"; fi ;;
+  *"-D "*" -j PORTMASTER-"*)
+    if [ "$5" = -m ]; then : >"$deleted.temp"
+    elif [ -n "$TEST_DUPLICATE" ] && ! test -e "$deleted.first"; then : >"$deleted.first"
+    else : >"$deleted"; fi ;;
+  *"-C PORTMASTER-BOOT-IN -i lo "*) test -n "$TEST_PRESENT" && test -z "$TEST_MISSING" && test "$TEST_BROKEN" != empty ;;
+  *"-C PORTMASTER-BOOT-IN "*) test -n "$TEST_PRESENT" && test "$TEST_BROKEN" != empty ;;
   *"-I PORTMASTER-BOOT-IN "*|*"-A PORTMASTER-BOOT-IN "*) test "${0##*/}" != "$TEST_PARTIAL" && test "${0##*/}" != "$TEST_FAIL" ;;
   --version) echo 'iptables v1.8.11 (nf_tables)' ;;
   *"-C "*) test -n "$TEST_PRESENT" ;;
@@ -436,5 +466,123 @@ func TestLukisaOSCoreJumpPositions(t *testing.T) {
 				t.Errorf("%s %s core not immediately behind guard or mangle chain not first", tool, hook)
 			}
 		}
+	}
+}
+
+func TestLukisaOSBothFamiliesBeforeGuardJumps(t *testing.T) {
+	calls := fakeGuardTools(t)
+	if err := ActivateBootGuard(); err != nil {
+		t.Fatal(err)
+	}
+	log := calls()
+	first := strings.Index(log, " -I INPUT 1 -j PORTMASTER-BOOT-IN")
+	last := strings.Index(log, "ip6tables -t filter -I PORTMASTER-BOOT-FWD 1 -j DROP")
+	if first < 0 || last < 0 || first <= last {
+		t.Fatal("guard jump installed before both families were prepared")
+	}
+}
+
+func TestLukisaOSGuardFailureCoversAllFamilies(t *testing.T) {
+	for _, reject := range []string{"ip6tables -t filter -I PORTMASTER-BOOT-IN", "iptables -t filter -I OUTPUT 1 -j PORTMASTER-BOOT-OUT"} {
+		t.Run(reject, func(t *testing.T) {
+			calls := fakeGuardTools(t)
+			t.Setenv("TEST_REJECT", reject)
+			if err := ActivateBootGuard(); err == nil {
+				t.Fatal("guard error ignored")
+			}
+			log := calls()
+			if strings.Contains(reject, "-I PORTMASTER-BOOT-IN") && strings.Contains(log, " 1 -j PORTMASTER-BOOT-") {
+				t.Fatal("installed a partial guard")
+			}
+			for _, tool := range []string{"iptables", "ip6tables"} {
+				for _, hook := range []string{"INPUT", "OUTPUT", "FORWARD"} {
+					if !strings.Contains(log, tool+" -t filter -I "+hook+" 1 -m comment --comment PORTMASTER-BOOT-FALLBACK -j DROP") {
+						t.Errorf("missing fallback on %s %s", tool, hook)
+					}
+				}
+			}
+			if strings.Contains(log, " -D INPUT -m comment --comment PORTMASTER-BOOT-FALLBACK") {
+				t.Fatal("released fallback despite failure")
+			}
+		})
+	}
+}
+
+func TestLukisaOSDuplicateJumps(t *testing.T) {
+	calls := fakeGuardTools(t)
+	t.Setenv("TEST_PRESENT", "yes")
+	t.Setenv("TEST_CORE", "ready")
+	t.Setenv("TEST_DUPLICATE", "both")
+	if err := ActivateBootGuard(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_DUPLICATE", "core")
+	if err := activateIPTables(iptables.ProtocolIPv4, nil, v4once, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	log := calls()
+	for _, target := range []string{"PORTMASTER-BOOT-IN", "PORTMASTER-FILTER"} {
+		if strings.Count(log, "iptables -t filter -D INPUT -j "+target) != 2 {
+			t.Errorf("did not remove both old %s jumps", target)
+		}
+	}
+	if !strings.Contains(log, "iptables -t filter -D INPUT -m comment --comment TEMPORARY_RULE -j PORTMASTER-FILTER") {
+		t.Fatal("old maintenance jump retained")
+	}
+}
+
+func TestLukisaOSUnexpectedGuardAllowance(t *testing.T) {
+	calls := fakeGuardTools(t)
+	t.Setenv("TEST_PRESENT", "yes")
+	t.Setenv("TEST_BROKEN", "extra")
+	if err := ActivateBootGuard(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"iptables", "ip6tables"} {
+		log := calls()
+		fallback := strings.Index(log, tool+" -t filter -I INPUT 1 -m comment --comment PORTMASTER-BOOT-FALLBACK")
+		clear := strings.Index(log, tool+" -t filter -F PORTMASTER-BOOT-IN")
+		if fallback < 0 || clear <= fallback {
+			t.Errorf("%s unexpected allowance not repaired under fallback", tool)
+		}
+	}
+}
+
+func TestLukisaOSEmptyLiveGuard(t *testing.T) {
+	calls := fakeGuardTools(t)
+	t.Setenv("TEST_PRESENT", "yes")
+	t.Setenv("TEST_BROKEN", "empty")
+	if err := ActivateBootGuard(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"iptables", "ip6tables"} {
+		protect := strings.Index(calls(), tool+" -t filter -I INPUT 1 -m comment --comment PORTMASTER-BOOT-FALLBACK")
+		drop := strings.Index(calls(), tool+" -t filter -I PORTMASTER-BOOT-IN 1 -i lo -j ACCEPT")
+		if protect < 0 || drop <= protect {
+			t.Errorf("%s empty linked guard rebuilt without cover", tool)
+		}
+	}
+}
+
+func TestLukisaOSCorePreparationBarrier(t *testing.T) {
+	calls := fakeGuardTools(t)
+	t.Setenv("TEST_PRESENT", "yes")
+	t.Setenv("TEST_REJECT", "ip6tables -t nat -A PORTMASTER-REDIRECT")
+	if err := prepareAndLink(guardFamilies(), false); err == nil {
+		t.Fatal("failed IPv6 core rule ignored")
+	}
+	failed := calls()
+	if strings.Contains(failed, " -I ") || strings.Contains(failed, " -D ") {
+		t.Fatal("changed jumps during failed core preparation")
+	}
+	t.Setenv("TEST_REJECT", "")
+	if err := prepareAndLink(guardFamilies(), false); err != nil {
+		t.Fatal(err)
+	}
+	log := strings.TrimPrefix(calls(), failed)
+	last := strings.LastIndex(log, "ip6tables -t nat -A PORTMASTER-REDIRECT")
+	first := strings.Index(log, "iptables -t mangle -I OUTPUT")
+	if last < 0 || first <= last {
+		t.Fatal("installed core jump before both families were prepared")
 	}
 }

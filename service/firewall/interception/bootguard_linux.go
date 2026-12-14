@@ -94,29 +94,60 @@ func guardFamilies() []iptables.Protocol {
 
 // The caller holds iptablesLock for the entire handover.
 func activateBootGuardLocked() error {
-	var result error
-	for _, protocol := range guardFamilies() {
-		rules, chains, name := bootGuardV4Rules, bootGuardV4Chains, "IPv4"
-		if protocol == iptables.ProtocolIPv6 {
-			rules, chains, name = bootGuardV6Rules, bootGuardV6Chains, "IPv6"
+	if !keepBootGuard {
+		if err := activateIPTables(iptables.ProtocolIPv4, bootGuardV4Rules, bootGuardOnce, bootGuardV4Chains, false); err != nil {
+			return fmt.Errorf("boot guard (IPv4): %w", err)
 		}
-		err := activateIPTables(protocol, rules, bootGuardOnce, chains, keepBootGuard)
-		if !keepBootGuard {
-			if err != nil && protocol == iptables.ProtocolIPv4 {
-				return fmt.Errorf("boot guard (IPv4): %w", err)
-			}
-			if err != nil {
-				log.Warningf("interception: boot guard not set for IPv6: %s", err)
-			}
-			continue
+		if err := activateIPTables(iptables.ProtocolIPv6, bootGuardV6Rules, bootGuardOnce, bootGuardV6Chains, false); err != nil {
+			log.Warningf("interception: boot guard not set for IPv6: %s", err)
 		}
-		// Cover a partial install where the hook does not point at the guard yet.
-		// Never suppress the original failure or skip the other address family.
-		if err = errors.Join(err, setGuardFallback(protocol, err != nil)); err != nil {
-			result = errors.Join(result, fmt.Errorf("boot guard (%s): %w", name, err))
-		}
+		return nil
+	}
+	families := guardFamilies()
+	result := prepareAndLink(families, true)
+	failed := result != nil
+	// A partial guard must not free either family, even if a hook in the
+	// other family failed. Keep the error that triggered the fallback.
+	for _, protocol := range families {
+		result = errors.Join(result, setGuardFallback(protocol, failed))
 	}
 	return result
+}
+
+// The caller holds iptablesLock. First prepare all required families, then
+// attach the jumps. Existing protection stays in place during the rebuild.
+func prepareAndLink(families []iptables.Protocol, guard bool) error {
+	for _, link := range []bool{false, true} {
+		var result error
+		for _, protocol := range families {
+			rules, chains, once := v4rules, v4chains, v4once
+			if protocol == iptables.ProtocolIPv6 {
+				rules, chains, once = v6rules, v6chains, v6once
+			}
+			if guard {
+				rules, chains, once = bootGuardV4Rules, bootGuardV4Chains, bootGuardOnce
+				if protocol == iptables.ProtocolIPv6 {
+					rules, chains = bootGuardV6Rules, bootGuardV6Chains
+				}
+			}
+			if link {
+				rules, chains = nil, nil
+			} else {
+				once = nil
+			}
+			if err := activateIPTables(protocol, rules, once, chains, guard); err != nil {
+				family := "IPv4"
+				if protocol == iptables.ProtocolIPv6 {
+					family = "IPv6"
+				}
+				result = errors.Join(result, fmt.Errorf("iptables (%s): %w", family, err))
+			}
+		}
+		if result != nil {
+			return result
+		}
+	}
+	return nil
 }
 
 // Never remove an unlabelled DROP that may belong to another application.
@@ -133,7 +164,7 @@ func setGuardFallback(protocol iptables.Protocol, enabled bool) error {
 		if enabled {
 			err = ensureGuardFallback(tbls, fields[1])
 		} else {
-			err = deleteGuardRules(tbls, fields[1], guardFallback)
+			err = deleteRuleCopies(tbls, "filter", fields[1], guardFallback)
 		}
 		result = errors.Join(result, err)
 	}
@@ -159,33 +190,67 @@ func ensureGuardFallback(tbls *iptables.IPTables, hook string) error {
 }
 
 // Remove only exact matches. Bound retries when another manager adds copies.
-func deleteGuardRules(tbls *iptables.IPTables, chain string, spec []string) error {
+func deleteRuleCopies(tbls *iptables.IPTables, table, chain string, spec []string) error {
 	for range 16 {
-		exists, err := tbls.Exists("filter", chain, spec...)
+		exists, err := tbls.Exists(table, chain, spec...)
 		if err != nil || !exists {
 			return err
 		}
-		if err := tbls.Delete("filter", chain, spec...); err != nil {
+		if err := tbls.Delete(table, chain, spec...); err != nil {
 			return err
 		}
 	}
-	return fmt.Errorf("too many duplicate guard rules on %s", chain)
+	return fmt.Errorf("too many duplicate rules on %s", chain)
 }
 
-func repairGuardChain(tbls *iptables.IPTables, chain string) error {
+func repairGuardChain(tbls *iptables.IPTables, chain string, rules []string) error {
 	// A previous version may still allow all existing connections.
 	legacy := []string{"-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"}
-	if err := deleteGuardRules(tbls, chain, legacy); err != nil {
+	if err := deleteRuleCopies(tbls, "filter", chain, legacy); err != nil {
 		return err
 	}
 	lines, err := tbls.List("filter", chain)
 	if err != nil {
 		return err
 	}
-	// An allowance behind DROP cannot be repaired with InsertUnique. Cover
-	// the hook first and restore the chain in the configured order.
+	// Check membership through -C: -S can render equivalent rules in
+	// different formats. Counts also expose unexpected or duplicate rules.
+	actual := 0
+	for _, line := range lines {
+		if strings.HasPrefix(line, "-A ") {
+			actual++
+		}
+	}
+	if actual == 0 {
+		// An existing empty chain may already be linked after a crash.
+		for _, rule := range bootGuardOnce {
+			fields := strings.Fields(rule)
+			if fields[3] == chain {
+				linked, err := tbls.Exists("filter", fields[1], fields[2:]...)
+				if err != nil || !linked {
+					return err
+				}
+				return ensureGuardFallback(tbls, fields[1])
+			}
+		}
+		return fmt.Errorf("unknown guard chain %s", chain)
+	}
+	known := 0
+	for _, rule := range rules {
+		fields := strings.Fields(rule)
+		if fields[1] != chain {
+			continue
+		}
+		ok, err := tbls.Exists("filter", chain, fields[2:]...)
+		if err != nil {
+			return err
+		}
+		if ok {
+			known++
+		}
+	}
 	drop := "-A " + chain + " -j DROP"
-	if at := slices.Index(lines, drop); at >= 0 && at != len(lines)-1 {
+	if actual != known || slices.Index(lines, drop) != len(lines)-1 {
 		for _, rule := range bootGuardOnce {
 			fields := strings.Fields(rule)
 			if fields[3] == chain {
@@ -210,7 +275,7 @@ func ensureGuardJump(tbls *iptables.IPTables, fields []string) error {
 	// Skip the policy line and match the entire, unconditional jump.
 	for _, line := range rules {
 		if strings.HasPrefix(line, "-A ") {
-			if line == wanted {
+			if line == wanted && singleJump(rules, wanted) {
 				return nil
 			}
 			break
@@ -222,11 +287,20 @@ func ensureGuardJump(tbls *iptables.IPTables, fields []string) error {
 		if err = ensureGuardFallback(tbls, chain); err != nil {
 			return err
 		}
-		if err = tbls.Delete(table, chain, spec...); err != nil {
+		if err = deleteRuleCopies(tbls, table, chain, spec); err != nil {
 			return err
 		}
 	}
 	return tbls.Insert(table, chain, 1, spec...)
+}
+
+func singleJump(lines []string, wanted string) bool {
+	first := slices.Index(lines, wanted)
+	return first >= 0 && !slices.Contains(lines[first+1:], wanted)
+}
+
+func temporaryJump(spec []string) []string {
+	return append([]string{"-m", "comment", "--comment", "TEMPORARY_RULE"}, spec...)
 }
 
 // prepareCoreJump leaves each filter hook guarded until the queues are ready.
@@ -243,19 +317,31 @@ func prepareCoreJump(tbls *iptables.IPTables, fields []string, verifyOnly bool) 
 	}
 	pos := 0
 	if table == "filter" {
-		if len(rules) == 0 || !slices.Contains(bootGuardOnce, "filter "+strings.TrimPrefix(rules[0], "-A ")) || !strings.HasPrefix(rules[0], "-A "+chain+" ") {
-			return fmt.Errorf("guard is not first in %s", chain)
+		if len(rules) == 0 || !singleJump(rules, rules[0]) || !strings.HasPrefix(rules[0], "-A "+chain+" ") ||
+			!slices.Contains(bootGuardOnce, "filter "+strings.TrimPrefix(rules[0], "-A ")) {
+			return fmt.Errorf("guard is absent, duplicated or displaced in %s", chain)
 		}
 		pos = 1
 	}
 	wanted := "-A " + chain + " " + strings.Join(spec, " ")
-	if len(rules) > pos && rules[pos] == wanted {
+	// An interrupted rule-order repair may have left its tagged jump.
+	temp := temporaryJump(spec)
+	if verifyOnly {
+		if found, err := tbls.Exists(table, chain, temp...); err != nil {
+			return err
+		} else if found {
+			return fmt.Errorf("temporary jump remains in %s %s", table, chain)
+		}
+	} else if err := deleteRuleCopies(tbls, table, chain, temp); err != nil {
+		return err
+	}
+	if len(rules) > pos && rules[pos] == wanted && singleJump(rules, wanted) {
 		return nil
 	}
 	if verifyOnly {
 		return fmt.Errorf("missing or displaced core rule in %s %s", table, chain)
 	}
-	if err := tbls.DeleteIfExists(table, chain, spec...); err != nil {
+	if err := deleteRuleCopies(tbls, table, chain, spec); err != nil {
 		return err
 	}
 	return tbls.Insert(table, chain, pos+1, spec...)
@@ -301,7 +387,7 @@ func removeBootGuard() (removed bool, result error) {
 				continue
 			}
 			if ok {
-				if err = tbls.Delete(table, hook, parts[2:]...); err != nil {
+				if err = deleteRuleCopies(tbls, table, hook, parts[2:]); err != nil {
 					result = errors.Join(result, err)
 					continue // Never flush a chain which may still be linked.
 				}

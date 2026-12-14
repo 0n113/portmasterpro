@@ -11,29 +11,63 @@ import (
 	ct "github.com/florianl/go-conntrack"
 )
 
+type resetScope uint8
+
+const (
+	resetMarked resetScope = iota
+	resetOnStop
+	resetNonLoopback
+	resetDNS
+)
+
+// DeleteMarkedAtHandover umfasst auch endgültige Freigaben des Kerns.
+// Die Adressfamilien bestimmt der Aufrufer wie bei der Paketübernahme.
+func DeleteMarkedAtHandover(ipv6, stopping bool) error {
+	scope := resetMarked
+	if stopping {
+		scope = resetOnStop
+	}
+	return resetLocalMarks(ipv6, scope, MarkAcceptFinal, MarkAcceptAlways,
+		MarkBlockAlways, MarkDropAlways, MarkRerouteNS, MarkRerouteSPN, MarkRerouteSplitTun)
+}
+
+// DeleteUnmarkedAtStart erzwingt die neue Entscheidung außer für Loopback.
+func DeleteUnmarkedAtStart(ipv6 bool) error {
+	return resetLocalMarks(ipv6, resetNonLoopback, 0)
+}
+
 // ResetLocalFilterState entfernt beim Eintritt in die bestätigte Pause alte
 // Sperren und DNS-Umleitungen. Erlaubte Verbindungen einschließlich der
 // Tunnel bleiben erhalten. Nach der Pause wird nur unmarkierter DNS-Verkehr
 // erneut zur NAT-Entscheidung vorgelegt.
 func ResetLocalFilterState(enter, ipv6 bool) error {
+	if enter {
+		return resetLocalMarks(ipv6, resetMarked, MarkBlockAlways, MarkDropAlways, MarkRerouteNS)
+	}
+	return resetLocalMarks(ipv6, resetDNS, 0)
+}
+
+func resetLocalMarks(ipv6 bool, scope resetScope, marks ...uint32) error {
 	nfctLock.Lock()
 	defer nfctLock.Unlock()
 
+	// Ohne Kern entfernt der separate Rückweg nur die Regeln. Das gilt
+	// auch für den Abbau nach einem Startfehler vor InitNFCT. Ein defekter
+	// Handle mit ausstehender Wiederöffnung ist dagegen ein echter Auftrag.
+	if scope == resetOnStop && nfct == nil && !nfctReopen {
+		return nil
+	}
 	if _, err := nfctHandleLocked(); err != nil {
 		return err
 	}
 
-	marks := []uint32{0}
-	if enter {
-		marks = []uint32{MarkBlockAlways, MarkDropAlways, MarkRerouteNS}
-	}
 	var failures []error
 	for _, family := range []ct.Family{ct.IPv4, ct.IPv6} {
 		if family == ct.IPv6 && !ipv6 {
 			continue
 		}
 		for _, mark := range marks {
-			if err := resetLocalMarkLocked(family, mark); err != nil {
+			if err := resetLocalMarkLocked(family, mark, scope); err != nil {
 				failures = append(failures, fmt.Errorf("nfq: Conntrack-Familie %d, Marke %d: %w", family, mark, err))
 			}
 		}
@@ -43,7 +77,7 @@ func ResetLocalFilterState(enter, ipv6 bool) error {
 
 // resetLocalMarkLocked setzt nfctLock voraus. Auch nach einem Fehler die
 // übrigen Treffer bearbeiten, dabei den ersten Fehler pro Abfrage bewahren.
-func resetLocalMarkLocked(family ct.Family, mark uint32) error {
+func resetLocalMarkLocked(family ct.Family, mark uint32, scope resetScope) error {
 	filter := ct.FilterAttr{Mark: make([]byte, 4), MarkMask: []byte{0xff, 0xff, 0xff, 0xff}}
 	binary.BigEndian.PutUint32(filter.Mark, mark)
 	entries, err := queryLocked(family, filter)
@@ -57,10 +91,10 @@ func resetLocalMarkLocked(family ct.Family, mark uint32) error {
 		if c.Mark != nil {
 			actual = *c.Mark
 		}
-		if actual != mark {
+		if actual != mark || (scope == resetNonLoopback && isLoopbackConnection(c)) {
 			continue
 		}
-		if err := resetLocalEntryLocked(family, c, mark == 0); err != nil && firstErr == nil {
+		if err := resetLocalEntryLocked(family, c, scope == resetDNS); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
