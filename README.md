@@ -64,7 +64,21 @@ what is allowed:
 and `.rpm` packages, core binaries for Linux and Windows, `SHA256SUMS.txt`. The installers replace
 an existing Portmaster installation (same service name and install directory).
 
-### Linux (Fedora, Debian, Ubuntu)
+### lukisaOS (Linux)
+
+Dieser Zweig enthält aufeinander abgestimmte Units für den mit `-tags=lukisaos`
+gebauten Kern. Der Startwächter bleibt bei einem Stopp aktiv. Nach einem Absturz
+fordert ihn systemd erneut an. Der reguläre Wiederanlauf stellt die Filterung wieder her.
+Das Systemabbild liefert die Programmupdates.
+
+Für eine bewusste Wiederherstellung an der lokalen Konsole das Testgerät zuerst vom
+Netz trennen. Den Dienst stoppen und deaktivieren, dann den Dienst und den
+Startwächter maskieren. Erst danach im Gast `/usr/lib/portmaster/portmaster-core --recover-iptables`
+ausführen. Vor dem erneuten Netzanschluss den Schutz wiederherstellen.
+
+### Linux-Standardpakete (Fedora, Debian, Ubuntu)
+
+Die folgenden Angaben betreffen die veröffentlichten Standardpakete des Forks.
 
 ```bash
 sudo dnf install ./portmasterpro_0.3.4.x86_64.rpm   # Fedora

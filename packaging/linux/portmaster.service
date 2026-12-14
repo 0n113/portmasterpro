@@ -1,14 +1,13 @@
 [Unit]
-Description=Portmaster by Safing
-Documentation=https://safing.io
-Documentation=https://docs.safing.io
+Description=portmasterpro – Firewall
+Documentation=https://github.com/0n113/portmasterpro
 Before=nss-lookup.target network.target shutdown.target
 After=systemd-networkd.service
 Conflicts=shutdown.target
 Conflicts=firewalld.service
 Wants=nss-lookup.target
 # Blocks the network from early boot until the core has set its rules.
-Wants=portmaster-boot-guard.service
+Requires=portmaster-boot-guard.service
 After=portmaster-boot-guard.service
 
 [Service]
@@ -44,14 +43,11 @@ PrivateDevices=yes
 AmbientCapabilities=cap_chown cap_kill cap_net_admin cap_net_bind_service cap_net_broadcast cap_net_raw cap_sys_module cap_sys_ptrace cap_dac_override cap_fowner cap_fsetid cap_sys_resource cap_bpf cap_perfmon
 CapabilityBoundingSet=cap_chown cap_kill cap_net_admin cap_net_bind_service cap_net_broadcast cap_net_raw cap_sys_module cap_sys_ptrace cap_dac_override cap_fowner cap_fsetid cap_sys_resource cap_bpf cap_perfmon
 StateDirectory=portmaster
-# TODO(ppacher): add --disable-software-updates once it's merged and the release process changed.
 WorkingDirectory=/var/lib/portmaster
 ExecStart=/usr/lib/portmaster/portmaster-core --log=${LOGLEVEL} --log-dir=/var/lib/portmaster/log
-# Remove the firewall rules only after a clean stop. After a crash they stay:
-# without the core, new connections are dropped instead of passing unfiltered
-# until the service is back (RestartSec). `portmaster-core --recover-iptables`
-# removes them by hand.
-ExecStopPost=-/bin/sh -c 'if [ "$$SERVICE_RESULT" = success ]; then exec /usr/lib/portmaster/portmaster-core --recover-iptables; fi'
+# Der Startwächter übernimmt auch nach einem Absturz oder während eines
+# Neustarts. Nur die ausdrückliche Wiederherstellung hebt die Sperre auf.
+ExecStopPost=/usr/lib/portmaster/portmaster-core boot-guard
 
 [Install]
 WantedBy=multi-user.target
