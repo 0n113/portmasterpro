@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -53,8 +54,13 @@ func (u *Updater) upgrade(downloader *Downloader, ignoreVersion bool) error {
 			return fmt.Errorf("cannot upgrade: files of a failed upgrade in %s cannot be restored: %w", u.cfg.PurgeDirectory, err)
 		}
 		// The restored index is the active one now.
-		index, err := LoadIndex(filepath.Join(u.cfg.Directory, u.cfg.IndexFile), u.cfg.Platform, u.cfg.Verify)
-		if err == nil {
+		if u.verifiedIntel {
+			// Auch beim Wiederherstellen keinen defekten Bestand freigeben.
+			u.index, err = u.loadVerifiedIntelIndex()
+			if err != nil {
+				log.Warningf("updates/%s: restored Intel data unavailable: %s", u.cfg.Name, err)
+			}
+		} else if index, err := LoadIndex(filepath.Join(u.cfg.Directory, u.cfg.IndexFile), u.cfg.Platform, u.cfg.Verify); err == nil {
 			u.index = index
 		}
 	}
@@ -182,6 +188,18 @@ func (u *Updater) upgradeMoveFiles(downloader *Downloader) (installedFiles []str
 		} else {
 			installedFiles = append(installedFiles, artifact.Filename)
 			log.Debugf("updates/%s: %s moved", u.cfg.Name, artifact.Filename)
+		}
+	}
+
+	if u.verifiedIntel {
+		// Beim Umbenennen entfällt die Prüfsumme des Kopiervorgangs.
+		// Vor dem Abschluss ist die Rückkehr zum alten Bestand noch möglich.
+		installed, err := u.loadVerifiedIntelIndex()
+		if err != nil {
+			return installedFiles, err
+		}
+		if !reflect.DeepEqual(installed, downloader.index) {
+			return installedFiles, errors.New("installed Intel index differs from downloaded index")
 		}
 	}
 
