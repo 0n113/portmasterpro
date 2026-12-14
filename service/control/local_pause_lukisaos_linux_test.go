@@ -41,7 +41,7 @@ func TestLukisaOSPauseDeadline(t *testing.T) {
 	defer c.endLocalPause()
 	// Eine echte Unterbrechung der Übernahme wäre hier ein Zugriff auf nil.
 	c.instance = &controlTestInstance{}
-	if err := c.pause(5 * time.Minute); err != nil {
+	if err := c.pauseForTest(5 * time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = c.resume() }()
@@ -52,12 +52,12 @@ func TestLukisaOSPauseDeadline(t *testing.T) {
 		t.Fatalf("vorzeitiges Fortsetzen fehlgeschlagen: %v", err)
 	}
 	for _, invalid := range []time.Duration{-time.Second, 0, time.Hour + time.Second} {
-		if err := c.pause(invalid); err == nil || LocalPauseActive() {
+		if err := c.pauseForTest(invalid); err == nil || LocalPauseActive() {
 			t.Fatal("ungültige Dauer akzeptiert")
 		}
 	}
 	// Ein verspäteter Timer darf die eigentliche Frist nie verlängern.
-	if err := c.pause(5 * time.Minute); err != nil {
+	if err := c.pauseForTest(5 * time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	pauseUntil.Store(1)
@@ -72,7 +72,7 @@ func TestLukisaOSPauseStop(t *testing.T) {
 	defer c.mgr.Cancel()
 	defer func() { _ = c.resume() }()
 	c.instance = &controlTestInstance{}
-	if err := c.pause(5 * time.Minute); err != nil || !LocalPauseActive() {
+	if err := c.pauseForTest(5 * time.Minute); err != nil || !LocalPauseActive() {
 		t.Fatal("Pause fehlte vor Dienstende")
 	}
 	if err := c.Stop(); err != nil || LocalPauseActive() || c.pauseInfo.Interception || c.resumeWorker != nil {
@@ -96,7 +96,7 @@ func TestLukisaOSPauseSlowReset(t *testing.T) {
 		}
 	}}
 	earliest := time.Now().Add(duration)
-	if err := c.pause(duration); err != nil {
+	if err := c.pauseForTest(duration); err != nil {
 		t.Fatal(err)
 	}
 	end := c.pauseInfo.TillTime
@@ -128,11 +128,11 @@ func TestLukisaOSPauseExpiredDuringReset(t *testing.T) {
 			defer func() { i.fail = false; _ = c.resume() }()
 			switch state {
 			case "Pause":
-				if err := c.pause(5 * time.Minute); err != nil {
+				if err := c.pauseForTest(5 * time.Minute); err != nil {
 					t.Fatal(err)
 				}
 			case "Aus":
-				if err := c.disableFirewall(); err != nil {
+				if err := c.disableForTest(); err != nil {
 					t.Fatal(err)
 				}
 			case "Einschaltfehler":
@@ -149,7 +149,7 @@ func TestLukisaOSPauseExpiredDuringReset(t *testing.T) {
 					time.Sleep(3 * time.Millisecond)
 				}
 			}
-			if err := c.pause(time.Millisecond); err == nil {
+			if err := c.pauseForTest(time.Millisecond); err == nil {
 				t.Fatal("vollständig verstrichene Pause als Erfolg bestätigt")
 			}
 			if pauseUntil.Load() != until || LocalFilterGeneration() != generation ||

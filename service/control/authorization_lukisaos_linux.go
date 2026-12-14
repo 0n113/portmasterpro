@@ -93,8 +93,8 @@ func (c *Control) servePause(parent context.Context) error {
 	e := &pauseEndpoint{
 		ctx: ctx, state: a, bus: conn.BusObject().CallWithContext,
 		policy:  conn.Object("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority").CallWithContext,
-		apply:   c.pause,
-		disable: c.disableFirewall,
+		apply:   c.pauseWithApproval,
+		disable: c.disableWithApproval,
 		resume:  c.resume,
 	}
 	if err := conn.ExportMethodTable(map[string]any{"Pause": e.Pause, "Disable": e.Disable, "Resume": e.Resume}, pausePath, pauseName); err != nil {
@@ -130,11 +130,12 @@ func (a *pauseAuthorization) senderGone(s *dbus.Signal) {
 
 type pauseCall func(context.Context, string, dbus.Flags, ...any) *dbus.Call
 type pauseEndpoint struct {
-	ctx             context.Context
-	state           *pauseAuthorization
-	bus, policy     pauseCall
-	apply           func(time.Duration) error
-	disable, resume func() error
+	ctx         context.Context
+	state       *pauseAuthorization
+	bus, policy pauseCall
+	apply       func(time.Duration, func() bool) error
+	disable     func(func() bool) error
+	resume      func() error
 }
 
 type pauseSubject struct {
@@ -186,11 +187,13 @@ func (e *pauseEndpoint) authorized(ctx context.Context, sender dbus.Sender, acti
 
 func (e *pauseEndpoint) Pause(sender dbus.Sender, msg dbus.Message, seconds uint32) *dbus.Error {
 	// Ursprünglichen Typ prüfen, bevor eine Konvertierung von godbus greift.
-	if len(msg.Body) != 1 || msg.Body[0] != seconds || (seconds != 300 && seconds != 900 && seconds != 3600) {
+	if e.apply == nil || len(msg.Body) != 1 || msg.Body[0] != seconds || (seconds != 300 && seconds != 900 && seconds != 3600) {
 		return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", nil)
 	}
 	action := pauseAction + strconv.Itoa(int(seconds/60))
-	return e.request(sender, msg, action, func() error { return e.apply(time.Duration(seconds) * time.Second) })
+	return e.request(sender, msg, action, func(valid func() bool) error {
+		return e.apply(time.Duration(seconds)*time.Second, valid)
+	})
 }
 
 func (e *pauseEndpoint) Disable(sender dbus.Sender, msg dbus.Message) *dbus.Error {
@@ -203,13 +206,13 @@ func (e *pauseEndpoint) Disable(sender dbus.Sender, msg dbus.Message) *dbus.Erro
 // Nur das manuelle Fortsetzen benötigt eine neue Freigabe.
 // Der interne Ablauf einer befristeten Pause bleibt unabhängig vom Bus.
 func (e *pauseEndpoint) Resume(sender dbus.Sender, msg dbus.Message) *dbus.Error {
-	if len(msg.Body) != 0 {
+	if e.resume == nil || len(msg.Body) != 0 {
 		return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", nil)
 	}
-	return e.request(sender, msg, resumeAction, e.resume)
+	return e.request(sender, msg, resumeAction, func(_ func() bool) error { return e.resume() })
 }
 
-func (e *pauseEndpoint) request(sender dbus.Sender, msg dbus.Message, action string, apply func() error) *dbus.Error {
+func (e *pauseEndpoint) request(sender dbus.Sender, msg dbus.Message, action string, apply func(func() bool) error) *dbus.Error {
 	denied := dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", nil)
 	if apply == nil || !strings.HasPrefix(string(sender), ":") || len(sender) < 2 ||
 		msg.Flags&dbus.FlagAllowInteractiveAuthorization == 0 || msg.Flags&dbus.FlagNoReplyExpected != 0 ||
@@ -234,11 +237,17 @@ func (e *pauseEndpoint) request(sender dbus.Sender, msg dbus.Message, action str
 	if ctx.Err() != nil || !e.connected(ctx, sender) || !e.authorized(ctx, sender, action) || !e.connected(ctx, sender) {
 		return denied
 	}
-	// Serialize the final decision with shutdown. Never hold this lock while
-	// waiting for an interactive authentication.
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if ctx.Err() != nil || apply() != nil {
+	// Während der Bereinigung müssen Dienstende und Absenderverlust
+	// weiterhin abbrechen können. Kein Warten mit gesperrtem a.mu.
+	valid := func() bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		check, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		return e.connected(check, sender) && check.Err() == nil
+	}
+	if ctx.Err() != nil || apply(valid) != nil {
 		return denied
 	}
 	return nil

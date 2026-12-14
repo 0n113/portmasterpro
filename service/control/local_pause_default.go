@@ -8,9 +8,9 @@ const localPause = false
 
 type filterInstance interface{}
 
-func (*Control) beginLocalPause(time.Duration) error { return nil }
-func (*Control) resumeLocalFilter() error            { return nil }
-func (*Control) endLocalPause()                      {}
+func (*Control) beginLocalPause(time.Duration, func() bool) error { return nil }
+func (*Control) resumeLocalFilter() error                         { return nil }
+func (*Control) endLocalPause()                                   {}
 
 // LocalPauseActive wird nur von der Linux-Variante für lukisaOS verwendet.
 func LocalPauseActive() bool { return false }

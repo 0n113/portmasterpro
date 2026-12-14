@@ -9,7 +9,11 @@ import (
 	"github.com/safing/portmaster/service/mgr"
 )
 
-func (c *Control) pause(duration time.Duration) (retErr error) {
+func (c *Control) pause(duration time.Duration) error {
+	return c.pauseWithApproval(duration, nil)
+}
+
+func (c *Control) pauseWithApproval(duration time.Duration, valid func() bool) (retErr error) {
 	if c.instance.IsShuttingDown() {
 		if localPause {
 			return errors.New("system is shutting down")
@@ -41,7 +45,7 @@ func (c *Control) pause(duration time.Duration) (retErr error) {
 		if c.instance.IsShuttingDown() {
 			return errors.New("system is shutting down")
 		}
-		return c.beginLocalPause(duration)
+		return c.beginLocalPause(duration, valid)
 	}
 
 	// Stop resume worker if running and start a new one later.

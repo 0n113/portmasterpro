@@ -45,7 +45,7 @@ func sinceBoot() (int64, error) {
 	return now.Nano(), nil
 }
 
-func (c *Control) beginLocalPause(duration time.Duration) error {
+func (c *Control) beginLocalPause(duration time.Duration, valid func() bool) error {
 	if duration <= 0 || duration > time.Hour {
 		return errors.New("invalid pause duration")
 	}
@@ -53,7 +53,7 @@ func (c *Control) beginLocalPause(duration time.Duration) error {
 	if err != nil {
 		return err
 	}
-	deadline, err := c.allowLocalTraffic(now + int64(duration))
+	deadline, err := c.allowLocalTraffic(now + int64(duration), valid)
 	if err != nil {
 		return err
 	}
@@ -74,11 +74,17 @@ func LocalPauseActive() bool {
 	return err == nil && now < deadline && pauseUntil.Load() == deadline
 }
 
-func (c *Control) allowLocalTraffic(until int64) (time.Time, error) {
+func (c *Control) allowLocalTraffic(until int64, valid func() bool) (time.Time, error) {
+	if valid == nil {
+		return time.Time{}, errPauseBus
+	}
 	verdictLock.Lock()
 	defer verdictLock.Unlock()
 	if err := c.instance.ResetLocalFilterState(true); err != nil {
 		return time.Time{}, err
+	}
+	if !valid() {
+		return time.Time{}, errPauseBus
 	}
 	if c.instance.IsShuttingDown() {
 		return time.Time{}, errors.New("system is shutting down")
@@ -112,13 +118,13 @@ func LocalFirewallDisabled() bool { return pauseUntil.Load() == disabledUntilRes
 
 // Nur die lokale Autorisierungsstelle darf diesen Wechsel anfordern.
 // Die Entscheidung wird weder gespeichert noch in einen neuen Kern übernommen.
-func (c *Control) disableFirewall() error {
+func (c *Control) disableWithApproval(valid func() bool) error {
 	c.locker.Lock()
 	defer c.locker.Unlock()
 	if c.instance.IsShuttingDown() {
 		return errors.New("system is shutting down")
 	}
-	if _, err := c.allowLocalTraffic(disabledUntilRestart); err != nil {
+	if _, err := c.allowLocalTraffic(disabledUntilRestart, valid); err != nil {
 		return err
 	}
 	c.stopResumeWorker()

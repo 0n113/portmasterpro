@@ -126,7 +126,7 @@ func TestSupersededResumeWorkerDoesNotResume(t *testing.T) {
 	defer c.mgr.Cancel()
 
 	// Pause for a short time.
-	err := c.pause(20 * time.Millisecond)
+	err := c.pauseForTest(20 * time.Millisecond)
 	if err != nil {
 		t.Fatalf("pause failed: %s", err)
 	}
@@ -162,7 +162,7 @@ func TestResumeWorkerResumesAfterDuration(t *testing.T) {
 	c := newTestControlWithInstance(t)
 	defer c.mgr.Cancel()
 
-	err := c.pause(20 * time.Millisecond)
+	err := c.pauseForTest(20 * time.Millisecond)
 	if err != nil {
 		t.Fatalf("pause failed: %s", err)
 	}
@@ -195,4 +195,8 @@ func TestPauseOnlySPNRejected(t *testing.T) {
 	if c.pauseInfo.Interception || c.pauseInfo.SPN {
 		t.Fatalf("pause state changed by rejected request: %+v", c.pauseInfo)
 	}
+}
+
+func (c *Control) pauseForTest(duration time.Duration) error {
+	return c.pauseWithApproval(duration, func() bool { return true })
 }

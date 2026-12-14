@@ -44,7 +44,62 @@ func testPauseEndpoint(t *testing.T) *pauseEndpoint {
 			t.Error("unexpected authorization request")
 			return &dbus.Call{Err: errors.New("TEST")}
 		},
-		apply: func(time.Duration) error { t.Error("unexpected pause"); return nil },
+		apply: func(time.Duration, func() bool) error { t.Error("unexpected pause"); return nil },
+	}
+}
+
+//nolint:paralleltest // Die Filterfreigabe gilt für den ganzen Dienst.
+func TestLukisaOSPauseFinalOwner(t *testing.T) {
+	for _, change := range []string{"cancel", "lost", "signal", "ok"} {
+		for _, action := range []string{"pause", "disable"} {
+			t.Run(change+"/"+action, func(t *testing.T) {
+				c := newTestControlWithInstance(t)
+				defer c.mgr.Cancel()
+				defer func() { _ = c.resume() }()
+				e := testPauseEndpoint(t)
+				e.apply = c.pauseWithApproval
+				e.disable = c.disableWithApproval
+				ctx, cancel := context.WithCancel(e.ctx)
+				defer cancel()
+				e.ctx = ctx
+				connected := true
+				e.bus = func(context.Context, string, dbus.Flags, ...any) *dbus.Call {
+					return &dbus.Call{Body: []any{connected}}
+				}
+				e.policy = func(_ context.Context, _ string, _ dbus.Flags, args ...any) *dbus.Call {
+					dialog := args[3] == uint32(1)
+					return testDecision(dialog, !dialog, nil)
+				}
+				c.instance = &testFilterState{probe: func(enter bool) {
+					if !enter {
+						return
+					}
+					switch change {
+					case "cancel":
+						cancel()
+					case "lost":
+						connected = false
+					case "signal":
+						e.state.senderGone(&dbus.Signal{
+							Sender: "org.freedesktop.DBus",
+							Name:   "org.freedesktop.DBus.NameOwnerChanged",
+							Body:   []any{string(testSender), string(testSender), ""},
+						})
+					}
+				}}
+				msg := pauseMessage(300)
+				var result *dbus.Error
+				if action == "pause" {
+					result = e.Pause(testSender, msg, 300)
+				} else {
+					msg.Body = nil
+					result = e.Disable(testSender, msg)
+				}
+				if (result == nil) != (change == "ok") || LocalPauseActive() != (change == "ok") {
+					t.Fatal("Freigabe passt nicht zum Inhaber nach der Bereinigung")
+				}
+			})
+		}
 	}
 }
 
@@ -73,7 +128,7 @@ func TestLukisaOSPauseFreshAuthorization(t *testing.T) {
 		interactive := args[3] == uint32(1)
 		return testDecision(interactive, !interactive, map[string]string{})
 	}
-	endpoint.apply = func(d time.Duration) error { applied = append(applied, d); return nil }
+	endpoint.apply = func(d time.Duration, _ func() bool) error { applied = append(applied, d); return nil }
 	for i, seconds := range []uint32{300, 900, 3600, 300} {
 		if err := endpoint.Pause(testSender, pauseMessage(seconds), seconds); err != nil {
 			t.Fatal(err)
@@ -201,7 +256,7 @@ func TestLukisaOSPauseCancellation(t *testing.T) {
 			}
 			msg := pauseMessage(0)
 			msg.Body = nil
-			e.disable = func() error { t.Error("gleichzeitiges Ausschalten"); return nil }
+			e.disable = func(func() bool) error { t.Error("gleichzeitiges Ausschalten"); return nil }
 			if e.Disable(testSender, msg) == nil {
 				t.Fatal("Ausschalten trotz offener Rückfrage")
 			}
@@ -293,7 +348,7 @@ func TestLukisaOSDisableAndResumeFreshAuthorization(t *testing.T) {
 				invoke := e.Disable
 				apply := func() error { applied = true; return nil }
 				if action == "disable" {
-					e.disable = apply
+					e.disable = func(_ func() bool) error { return apply() }
 				} else {
 					invoke = e.Resume
 					e.resume = apply
