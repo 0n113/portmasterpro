@@ -1,0 +1,58 @@
+package filterlists
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/safing/portmaster/service/mgr"
+)
+
+//nolint:paralleltest // Die Prüfung nutzt den gemeinsamen Modulstatus und Cache.
+func TestListUpdateCandidates(t *testing.T) {
+	i := testListModule(t)
+	loaded := filterListsLoaded
+	filterListsLoaded = make(chan struct{})
+	close(filterListsLoaded)
+	t.Cleanup(func() {
+		filterListsLoaded = loaded
+		require.NoError(t, cache.Delete(filterListCacheVersionKey))
+	})
+	const current = "2.0.0"
+	require.NoError(t, setCacheDatabaseVersion(current))
+	data := testListData(t, current, "A")
+	warning := mgr.State{ID: filterlistsUpdateFailed, Type: mgr.StateTypeWarning}
+	checkWarning := func(t *testing.T) {
+		t.Helper()
+		states := module.states.Export().States
+		require.Len(t, states, 1)
+		require.Equal(t, warning.ID, states[0].ID)
+		require.Equal(t, warning.Type, states[0].Type)
+	}
+	t.Run("AlleDateienFehlen", func(t *testing.T) {
+		i.install(t, current, data)
+		module.states.Add(warning)
+		assert.Error(t, tryListUpdate(t.Context()))
+		checkWarning(t)
+	})
+	t.Run("AlleVersionenUngueltig", func(t *testing.T) {
+		i.install(t, current, data, "TEST", "TEST", "TEST")
+		module.states.Remove(warning.ID)
+		assert.Error(t, tryListUpdate(t.Context()))
+		checkWarning(t)
+	})
+	t.Run("BereitsAktuell", func(t *testing.T) {
+		i.install(t, current, data, current, current, current)
+		module.states.Add(warning)
+		require.NoError(t, tryListUpdate(t.Context()))
+		require.Empty(t, module.states.Export().States)
+	})
+	t.Run("EinGueltigerKandidat", func(t *testing.T) {
+		i.install(t, current, data, "TEST", "3.0.0")
+		files, err := getUpgradableFiles()
+		require.NoError(t, err)
+		require.Len(t, files, 1)
+		require.Equal(t, intermediateListFilePath, files[0].Filename)
+	})
+}

@@ -239,6 +239,11 @@ func getUpgradableFiles() ([]*updates.Artifact, error) {
 		updateOrder = append(updateOrder, file)
 	}
 
+	// Ohne brauchbare Listen lässt sich kein aktueller Stand bestätigen.
+	if len(updateOrder) == 0 {
+		return nil, errors.New("no usable filter list artifacts")
+	}
+
 	return resolveUpdateOrder(updateOrder, getCacheDatabaseVersionOrZero())
 }
 
