@@ -14,6 +14,7 @@ func (*controlTestInstance) ResetLocalFilterState(bool) error { return nil }
 
 type testFilterState struct {
 	controlTestInstance
+	probe    func(bool)
 	shutting bool
 	fail     bool
 	changes  []bool
@@ -22,6 +23,9 @@ type testFilterState struct {
 func (i *testFilterState) IsShuttingDown() bool { return i.shutting }
 
 func (i *testFilterState) ResetLocalFilterState(enter bool) error {
+	if i.probe != nil {
+		i.probe(enter)
+	}
 	i.changes = append(i.changes, enter)
 	if i.fail {
 		return errors.New("TEST")
@@ -75,6 +79,33 @@ func TestLukisaOSFilterChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertNoPauseLeftovers(t, c)
+}
+
+//nolint:paralleltest // Gemeinsamer Dienstzustand.
+func TestLukisaOSVerdictBoundary(t *testing.T) {
+	c := newTestControlWithInstance(t)
+	defer c.mgr.Cancel()
+	defer c.endLocalPause()
+	i := &testFilterState{probe: func(enter bool) {
+		if verdictLock.TryRLock() {
+			verdictLock.RUnlock()
+			t.Error("Paketentscheidung während der Bereinigung möglich")
+		}
+		if !enter && LocalPauseActive() {
+			t.Error("Freigabe reicht in die Bereinigung hinein")
+		}
+	}}
+	c.instance = i
+	BeginPacketVerdict()
+	if verdictLock.TryLock() {
+		verdictLock.Unlock()
+		t.Error("laufende Entscheidung darf nicht überholt werden")
+	}
+	EndPacketVerdict()
+	before := LocalFilterGeneration()
+	if c.pause(5*time.Minute) != nil || c.disableFirewall() != nil || c.resume() != nil || len(i.changes) != 3 || LocalFilterGeneration() != before+3 {
+		t.Fatal("Wechsel zwischen Pause, Aus und Ein fehlgeschlagen")
+	}
 }
 
 //nolint:paralleltest // Gemeinsamer Dienstzustand.

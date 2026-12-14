@@ -4,6 +4,7 @@ package control
 
 import (
 	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,6 +23,20 @@ type filterInstance interface {
 // Bei inaktivem Zustand genügt ein atomarer Lesezugriff.
 var pauseUntil atomic.Int64
 
+// Änderungen am Filterzustand und das Setzen von Paketmarken dürfen
+// einander nicht überholen. Die Sperre gilt nur für die letzte Entscheidung.
+var verdictLock sync.RWMutex
+var filterGeneration atomic.Uint64
+
+// LocalFilterGeneration macht auch kurze Zustandswechsel während einer Messung sichtbar.
+func LocalFilterGeneration() uint64 { return filterGeneration.Load() }
+
+// BeginPacketVerdict beginnt eine einzelne Entscheidung vor der letzten Prüfung.
+func BeginPacketVerdict() { verdictLock.RLock() }
+
+// EndPacketVerdict beendet die Entscheidung nach der Übergabe an den Kernel.
+func EndPacketVerdict() { verdictLock.RUnlock() }
+
 func sinceBoot() (int64, error) {
 	var now unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &now); err != nil {
@@ -38,10 +53,9 @@ func (c *Control) beginLocalPause(duration time.Duration) error {
 	if err != nil {
 		return err
 	}
-	if err := c.instance.ResetLocalFilterState(true); err != nil {
+	if err := c.allowLocalTraffic(now + int64(duration)); err != nil {
 		return err
 	}
-	pauseUntil.Store(now + int64(duration))
 	c.pauseInfo.Disabled = false
 	return nil
 }
@@ -57,8 +71,24 @@ func LocalPauseActive() bool {
 	return err == nil && now < deadline && pauseUntil.Load() == deadline
 }
 
+func (c *Control) allowLocalTraffic(until int64) error {
+	verdictLock.Lock()
+	defer verdictLock.Unlock()
+	if err := c.instance.ResetLocalFilterState(true); err != nil {
+		return err
+	}
+	if c.instance.IsShuttingDown() {
+		return errors.New("system is shutting down")
+	}
+	pauseUntil.Store(until)
+	filterGeneration.Add(1)
+	return nil
+}
+
 func (c *Control) endLocalPause() {
-	pauseUntil.Store(0)
+	if pauseUntil.Swap(0) != 0 {
+		filterGeneration.Add(1)
+	}
 }
 
 // LocalFirewallDisabled unterscheidet den bestätigten Aus-Zustand von einer Pause.
@@ -72,11 +102,10 @@ func (c *Control) disableFirewall() error {
 	if c.instance.IsShuttingDown() {
 		return errors.New("system is shutting down")
 	}
-	if err := c.instance.ResetLocalFilterState(true); err != nil {
+	if err := c.allowLocalTraffic(disabledUntilRestart); err != nil {
 		return err
 	}
 	c.stopResumeWorker()
-	pauseUntil.Store(disabledUntilRestart)
 	c.pauseInfo = PauseInfo{Interception: true, Disabled: true}
 	c.updateStatesAndNotify()
 	return nil
@@ -86,7 +115,9 @@ func (c *Control) disableFirewall() error {
 // nicht verlängern. Bei erneutem Fortsetzen ist ein zweiter Versuch möglich.
 func (c *Control) resumeLocalFilter() error {
 	c.endLocalPause()
+	verdictLock.Lock()
 	err := c.instance.ResetLocalFilterState(false)
+	verdictLock.Unlock()
 	c.pauseInfo = PauseInfo{}
 	if err != nil {
 		// Vor der Fehlermeldung den nun ungültigen Pausenhinweis entfernen.

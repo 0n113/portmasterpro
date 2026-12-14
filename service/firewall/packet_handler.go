@@ -219,8 +219,13 @@ func handlePacket(pkt packet.Packet) {
 		return
 	}
 
-	if applyLocalPause(pkt, control.LocalPauseActive()) {
-		return
+	if control.LocalPauseActive() {
+		control.BeginPacketVerdict()
+		accepted := applyLocalPause(pkt, control.LocalPauseActive())
+		control.EndPacketVerdict()
+		if accepted {
+			return
+		}
 	}
 
 	// First, check for an existing connection.
@@ -721,7 +726,13 @@ func inspectDNSPacket(conn *network.Connection, pkt packet.Packet) {
 	// Parse and block invalid packets.
 	err = dnsPacket.Unpack(pkt.Payload())
 	if err != nil {
+		control.BeginPacketVerdict()
+		if applyLocalPause(pkt, control.LocalPauseActive()) {
+			control.EndPacketVerdict()
+			return
+		}
 		err = pkt.PermanentBlock()
+		control.EndPacketVerdict()
 		if err != nil {
 			log.Errorf("filter: failed to block packet: %s", err)
 		}
@@ -945,6 +956,8 @@ func issueVerdictLockFree(conn *network.Connection, pkt packet.Packet, verdict n
 func applyVerdict(pkt packet.Packet, verdict network.Verdict, state network.VerdictState) {
 	// Auch eine vor dem Zustandswechsel begonnene Prüfung darf während
 	// der bestätigten Pause keine neue dauerhafte Sperrmarke hinterlegen.
+	control.BeginPacketVerdict()
+	defer control.EndPacketVerdict()
 	if applyLocalPause(pkt, control.LocalPauseActive()) {
 		return
 	}
