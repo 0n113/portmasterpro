@@ -160,7 +160,7 @@ func authenticateRequest(w http.ResponseWriter, r *http.Request, targetHandler h
 		return nil
 	case PermitAnyone:
 		// Don't process permissions, as we don't need them.
-		tracer.Tracef("api: granted %s access to public handler", r.RemoteAddr)
+		tracer.Trace("api: granted access to public handler")
 		return &AuthToken{
 			Read:  PermitAnyone,
 			Write: PermitAnyone,
@@ -231,7 +231,7 @@ func authenticateRequest(w http.ResponseWriter, r *http.Request, targetHandler h
 		return nil
 	}
 
-	tracer.Tracef("api: granted %s access to protected handler", r.RemoteAddr)
+	tracer.Trace("api: granted access to protected handler")
 
 	// Make a copy of the AuthToken in order mitigate the handler poisoning the
 	// token, as changes would apply to future requests.
@@ -239,14 +239,6 @@ func authenticateRequest(w http.ResponseWriter, r *http.Request, targetHandler h
 		Read:  token.Read,
 		Write: token.Write,
 	}
-}
-
-// A request target may include file names, search terms and credentials.
-func requestLogTarget(r *http.Request) string {
-	if LocalReadsOnly {
-		return "[local]"
-	}
-	return r.RequestURI
 }
 
 func checkAuth(w http.ResponseWriter, r *http.Request, authRequired bool) (token *AuthToken, handled bool) {
@@ -301,7 +293,7 @@ func checkAuth(w http.ResponseWriter, r *http.Request, authRequired bool) (token
 
 		// Return authentication failure message if authentication is required.
 		if authRequired {
-			log.Tracer(r.Context()).Warningf("api: denying api access from %s", r.RemoteAddr)
+			log.Tracer(r.Context()).Warning("api: access denied")
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return nil, true
 		}
@@ -357,7 +349,7 @@ func checkAPIKey(r *http.Request) *AuthToken {
 
 	// Abort if the token is expired.
 	if token.ValidUntil != nil && time.Now().After(*token.ValidUntil) {
-		log.Tracer(r.Context()).Warningf("api: denying api access from %s using expired token", r.RemoteAddr)
+		log.Tracer(r.Context()).Warning("api: access denied for expired token")
 		return nil
 	}
 

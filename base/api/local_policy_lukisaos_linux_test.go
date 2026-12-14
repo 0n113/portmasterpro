@@ -91,9 +91,7 @@ func TestLukisaOSLocalAPIHandler(t *testing.T) {
 	for _, method := range []string{"GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"} {
 		w := httptest.NewRecorder()
 		r := newLocalTestRequest(method, "/api/v1/TEST?query=TEST", nil)
-		if strings.Contains(requestLogTarget(r), "TEST") {
-			t.Fatal("private request target passed to logger")
-		}
+		// TestAPIRequestLogging prüft Pfad und Parameter im tatsächlichen Protokoll.
 		handler.ServeHTTP(w, r)
 		want := http.StatusForbidden
 		if method == "GET" || method == "HEAD" {

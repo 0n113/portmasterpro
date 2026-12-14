@@ -171,12 +171,14 @@ func (mh *mainHandler) handle(w http.ResponseWriter, r *http.Request) error {
 	r = r.WithContext(ctx)
 	lrw := NewLoggingResponseWriter(w, r)
 
-	tracer.Tracef("api request: %s ___ %s %s", r.RemoteAddr, lrw.Request.Method, requestLogTarget(r))
+	// Auch verworfene Anfragen können private Daten in Pfad, Methode,
+	// Kopfzeilen und Parserfehlern enthalten. Nur die Fehlerklasse protokollieren.
+	tracer.Trace("api: request started")
 	defer func() {
 		// Log request status.
 		if lrw.Status != 0 {
 			// If lrw.Status is 0, the request may have been hijacked.
-			tracer.Debugf("api request: %s %d %s %s", lrw.Request.RemoteAddr, lrw.Status, lrw.Request.Method, requestLogTarget(lrw.Request))
+			tracer.Debugf("api: request finished with status %d", lrw.Status)
 		}
 		tracer.Submit()
 	}()
@@ -203,7 +205,7 @@ func (mh *mainHandler) handle(w http.ResponseWriter, r *http.Request) error {
 	// its own domain to 127.0.0.1 sends its domain as Host (and as Origin), and
 	// would pass the Origin check below (DNS rebinding).
 	if r.RemoteAddr != endpointBridgeRemoteAddress && !isAllowedAPIHost(r.Host) {
-		tracer.Warningf("api: denied request from %s: foreign Host header %q", r.RemoteAddr, r.Host)
+		tracer.Warning("api: denied request: foreign Host header")
 		http.Error(lrw, "Invalid Host.", http.StatusForbidden)
 		return nil
 	}
@@ -216,7 +218,7 @@ func (mh *mainHandler) handle(w http.ResponseWriter, r *http.Request) error {
 		// Parse origin URL.
 		originURL, err := url.Parse(origin)
 		if err != nil {
-			tracer.Warningf("api: denied request from %s: failed to parse origin header: %s", r.RemoteAddr, err)
+			tracer.Warning("api: denied request: invalid Origin header")
 			http.Error(lrw, "Invalid Origin.", http.StatusForbidden)
 			return nil
 		}
@@ -239,7 +241,7 @@ func (mh *mainHandler) handle(w http.ResponseWriter, r *http.Request) error {
 			// development origins.
 		default:
 			// Origin and Host do NOT match!
-			tracer.Warningf("api: denied request from %s: Origin (`%s`) and Host (`%s`) do not match", r.RemoteAddr, origin, r.Host)
+			tracer.Warning("api: denied request: Origin and Host do not match")
 			http.Error(lrw, "Cross-Origin Request Denied.", http.StatusForbidden)
 			return nil
 
@@ -340,7 +342,7 @@ func (mh *mainHandler) handle(w http.ResponseWriter, r *http.Request) error {
 	defer func() {
 		if panicValue := recover(); panicValue != nil {
 			// Log failure.
-			log.Errorf("api: handler panic: %s", panicValue)
+			log.Error("api: handler panic")
 			// Respond with a server error.
 			if !LocalReadsOnly && devMode() {
 				http.Error(

@@ -1,6 +1,9 @@
 package interop
 
 import (
+	"errors"
+	"net/http"
+
 	"github.com/safing/portmaster/base/api"
 )
 
@@ -28,6 +31,12 @@ func (i *Interoperability) registerAPIEndpoints() error {
 }
 
 func (c *Interoperability) handlePing(r *api.Request) (msg string, err error) {
+	// Dieser GET kann den IVPN-Verbindungsarbeiter erneut starten und
+	// dadurch lokale Kompatibilitätsregeln ändern.
+	if api.LocalReadsOnly {
+		return "", api.ErrorWithStatus(errors.New("access denied"), http.StatusForbidden)
+	}
+
 	// Received ping, possibly from IVPN client
 	// Try to connect to IVPN client if not already connected
 
