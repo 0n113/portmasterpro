@@ -89,7 +89,7 @@ jobs:
                     LukisaOSIntelInvalidSelection LukisaOSIntelOrigin LukisaOSIntelOrdinaryDownload \
                     LukisaOSIntelIncompleteSet LukisaOSIntelPartialUpgrade LukisaOSIntelPermissions \
                     ListIndexRefresh ListUpdateCandidates \
-                    ReloadProfilesWithPendingFilterLists ReloadProfilesAfterFilterListUpdate ReloadProfilesDuringFilterListEdit \
+                    ReloadProfilesWithPendingFilterLists ReloadProfilesAfterFilterListUpdate ReloadProfilesDuringFilterListEdit ReloadProfilesAfterIndexRepair \
                     LukisaOSColdRecovery LukisaOSColdRecoveryErrors LukisaOSPauseFinalOwner \
                     LukisaOSNoImplicitApproval LukisaOSPauseSlowReset LukisaOSPauseExpiredDuringReset \
                     LukisaOSOwnerLostBeforeStateChange LukisaOSPauseDNSWechselBeiAbfrage \
