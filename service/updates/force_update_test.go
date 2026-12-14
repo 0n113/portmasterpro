@@ -57,3 +57,18 @@ func TestForceUpdateNeedingRestartSucceeds(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "1.0.1", index.Version)
 }
+
+// Neither an automatic check nor a manual apply may use a cached upgrade.
+func TestLukisaOSReadOnlyWorkers(t *testing.T) {
+	t.Parallel()
+
+	u, installedDir := newRestartTestUpdater(t)
+	u.cfg.ReadOnly = true
+	u.Configure(true, nil)
+	require.False(t, u.cfg.AutoCheck)
+
+	before := snapshotDir(t, installedDir)
+	require.ErrorIs(t, u.m.Do("check", u.updateCheckWorker), ErrReadOnlyInstallation)
+	require.ErrorIs(t, u.m.Do("apply", u.upgradeWorker), ErrReadOnlyInstallation)
+	compareSnapshots(t, before, snapshotDir(t, installedDir))
+}

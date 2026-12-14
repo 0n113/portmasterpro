@@ -1,7 +1,10 @@
 package api
 
 import (
+	"errors"
 	"flag"
+	"net/netip"
+	"regexp"
 
 	"github.com/safing/portmaster/base/config"
 )
@@ -14,8 +17,8 @@ const (
 
 var (
 	listenAddressFlag    string
-	listenAddressConfig  config.StringOption
-	defaultListenAddress string
+	listenAddress        string
+	defaultListenAddress = "127.0.0.1:817"
 
 	configuredAPIKeys config.StringArrayOption
 
@@ -23,12 +26,23 @@ var (
 )
 
 func init() {
-	flag.StringVar(
-		&listenAddressFlag,
-		"api-address",
-		"",
-		"set api listen address; configuration is stronger",
-	)
+	flag.Func("api-address", "set local API address (127.0.0.1:port)", func(address string) error {
+		if !isLocalAPIAddress(address) {
+			return errors.New("expected 127.0.0.1:port with port 1-65535")
+		}
+		listenAddressFlag = address
+		return nil
+	})
+}
+
+func isLocalAPIAddress(address string) bool {
+	addr, err := netip.ParseAddrPort(address)
+	return err == nil && addr.Port() != 0 && addr.Addr() == netip.AddrFrom4([4]byte{127, 0, 0, 1})
+}
+
+// ListenAddress is shared by the HTTP server and firewall authentication.
+func ListenAddress() string {
+	return listenAddress
 }
 
 func getDefaultListenAddress() string {
@@ -41,15 +55,17 @@ func getDefaultListenAddress() string {
 }
 
 func registerConfig() error {
+	// Freeze the address before loading settings or profiles.
+	listenAddress = getDefaultListenAddress()
 	err := config.Register(&config.Option{
 		Name:            "API Listen Address",
 		Key:             CfgDefaultListenAddressKey,
-		Description:     "Defines the IP address and port on which the internal API listens.",
+		Description:     "The local API address is fixed at startup.",
 		OptType:         config.OptTypeString,
 		ExpertiseLevel:  config.ExpertiseLevelDeveloper,
 		ReleaseLevel:    config.ReleaseLevelStable,
-		DefaultValue:    getDefaultListenAddress(),
-		ValidationRegex: "^([0-9]{1,3}.[0-9]{1,3}.[0-9]{1,3}.[0-9]{1,3}:[0-9]{1,5}|\\[[:0-9A-Fa-f]+\\]:[0-9]{1,5})$",
+		DefaultValue:    listenAddress,
+		ValidationRegex: "^" + regexp.QuoteMeta(listenAddress) + "$",
 		RequiresRestart: true,
 		Annotations: config.Annotations{
 			config.DisplayOrderAnnotation: 513,
@@ -59,7 +75,6 @@ func registerConfig() error {
 	if err != nil {
 		return err
 	}
-	listenAddressConfig = config.GetAsString(CfgDefaultListenAddressKey, getDefaultListenAddress())
 
 	err = config.Register(&config.Option{
 		Name:           "API Keys",
@@ -85,7 +100,9 @@ func registerConfig() error {
 	return nil
 }
 
-// SetDefaultAPIListenAddress sets the default listen address for the API.
+// SetDefaultAPIListenAddress accepts only local defaults.
 func SetDefaultAPIListenAddress(address string) {
-	defaultListenAddress = address
+	if isLocalAPIAddress(address) {
+		defaultListenAddress = address
+	}
 }

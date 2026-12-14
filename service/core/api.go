@@ -147,7 +147,6 @@ func registerAPIEndpoints() error {
 		WriteMethod: "POST",
 		Write:       api.PermitUser,
 		ActionFunc: func(ar *api.Request) (string, error) {
-			module.instance.BinaryUpdates().TriggerUpdateCheck()
 			module.instance.IntelUpdates().TriggerUpdateCheck()
 			return "update check triggered", nil
 		},
@@ -161,7 +160,6 @@ func registerAPIEndpoints() error {
 		WriteMethod: "POST",
 		Write:       api.PermitUser,
 		ActionFunc: func(ar *api.Request) (string, error) {
-			module.instance.BinaryUpdates().TriggerApplyUpdates()
 			module.instance.IntelUpdates().TriggerApplyUpdates()
 			return "upgrade triggered", nil
 		},

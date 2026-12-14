@@ -162,7 +162,7 @@ var (
 
 func getConfig() {
 	devMode = config.Concurrent.GetAsBool(core.CfgDevModeKey, false)
-	apiListenAddress = config.GetAsString(api.CfgDefaultListenAddressKey, "")
+	apiListenAddress = api.ListenAddress
 
 	configReady.Set()
 }
