@@ -280,7 +280,7 @@ func checkAuth(w http.ResponseWriter, r *http.Request, authRequired bool) (token
 	if err != nil {
 		// Check if the authentication process failed internally.
 		if !errors.Is(err, ErrAPIAccessDeniedMessage) {
-			log.Tracer(r.Context()).Errorf("api: authenticator failed: %s", err)
+			log.Tracer(r.Context()).Error("api: authenticator failed")
 			http.Error(w, "Internal server error during authentication.", http.StatusInternalServerError)
 			return nil, true
 		}
@@ -323,9 +323,7 @@ func checkAPIKey(r *http.Request) *AuthToken {
 		user, pass, _ := r.BasicAuth()
 		key = user + pass
 	default:
-		log.Tracer(r.Context()).Tracef(
-			"api: provided api key type %s is unsupported", strings.Split(key, " ")[0],
-		)
+		log.Tracer(r.Context()).Trace("api: unsupported authorization scheme")
 		return nil
 	}
 
@@ -335,14 +333,7 @@ func checkAPIKey(r *http.Request) *AuthToken {
 	// Check if the provided API key exists.
 	token, ok := apiKeys[key]
 	if !ok {
-		// The key is client-controlled and may be shorter than the logged prefix.
-		keyPrefix := key
-		if len(keyPrefix) > 4 {
-			keyPrefix = keyPrefix[:4]
-		}
-		log.Tracer(r.Context()).Tracef(
-			"api: provided api key %s... is unknown", keyPrefix,
-		)
+		log.Tracer(r.Context()).Trace("api: unknown API key")
 		return nil
 	}
 
@@ -374,17 +365,17 @@ func updateAPIKeys() {
 	// in that case we'll update the setting to only contain validAPIKeys
 	validAPIKeys := []string{}
 
-	// Parse new keys.
+	// Parser errors can include credentials. Log only the reason for rejection.
 	for _, key := range configuredAPIKeys() {
 		u, err := url.Parse(key)
 		if err != nil {
-			log.Errorf("api: failed to parse configured API key %s: %s", key, err)
+			log.Error("api: failed to parse configured API key")
 
 			continue
 		}
 
 		if u.Path == "" {
-			log.Errorf("api: malformed API key %s: missing path section", key)
+			log.Error("api: malformed API key: missing path section")
 
 			continue
 		}
@@ -400,14 +391,14 @@ func updateAPIKeys() {
 		// Parse read permission.
 		readPermission, err := parseAPIPermission(q.Get("read"))
 		if err != nil {
-			log.Errorf("api: invalid API key %s: %s", key, err)
+			log.Error("api: invalid API key read permission")
 			continue
 		}
 		token.Read = readPermission
 		// Parse write permission.
 		writePermission, err := parseAPIPermission(q.Get("write"))
 		if err != nil {
-			log.Errorf("api: invalid API key %s: %s", key, err)
+			log.Error("api: invalid API key write permission")
 			continue
 		}
 		token.Write = writePermission
@@ -416,7 +407,7 @@ func updateAPIKeys() {
 		if expireStr != "" {
 			validUntil, err := time.Parse(time.RFC3339, expireStr)
 			if err != nil {
-				log.Errorf("api: invalid API key %s: %s", key, err)
+				log.Error("api: invalid API key expiration time")
 				continue
 			}
 
@@ -439,7 +430,7 @@ func updateAPIKeys() {
 	if hasExpiredKeys {
 		module.mgr.Go("api key cleanup", func(ctx *mgr.WorkerCtx) error {
 			if err := config.SetConfigOption(CfgAPIKeys, validAPIKeys); err != nil {
-				log.Errorf("api: failed to remove expired API keys: %s", err)
+				log.Error("api: failed to remove expired API keys")
 			} else {
 				log.Infof("api: removed expired API keys from %s", CfgAPIKeys)
 			}
@@ -461,19 +452,19 @@ func checkSessionCookie(r *http.Request) *AuthToken {
 	sess, ok := sessions[c.Value]
 	sessionsLock.Unlock()
 	if !ok {
-		log.Tracer(r.Context()).Tracef("api: provided session cookie %s is unknown", c.Value)
+		log.Tracer(r.Context()).Trace("api: unknown session cookie")
 		return nil
 	}
 
 	// Check if session is still valid.
 	if sess.Expired() {
-		log.Tracer(r.Context()).Tracef("api: provided session cookie %s has expired", c.Value)
+		log.Tracer(r.Context()).Trace("api: session cookie has expired")
 		return nil
 	}
 
 	// Refresh session and return.
 	sess.Refresh(sessionCookieTTL)
-	log.Tracer(r.Context()).Tracef("api: session cookie %s is valid, refreshing", c.Value)
+	log.Tracer(r.Context()).Trace("api: session cookie is valid, refreshing")
 	return sess.token
 }
 
