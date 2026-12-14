@@ -555,6 +555,10 @@ export class GenericSettingComponent<S extends BaseSetting<any, any>> implements
     }
 
     if (this.uiReloadRequired) {
+      if (nativeFirewallControl) {
+        window.location.reload();
+        return;
+      }
       this.portapi.reloadUI()
         .pipe(
           tap(() => {

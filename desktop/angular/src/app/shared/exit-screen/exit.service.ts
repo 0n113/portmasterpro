@@ -80,6 +80,7 @@ export class ExitService {
 
         if (connected && restartInProgress) {
           restartInProgress = false;
+          if (nativeFirewallControl) return;
           this.portapi.reloadUI()
             .pipe(
               tap(() => {
@@ -93,11 +94,13 @@ export class ExitService {
         }
       })
 
-    window.addEventListener('beforeunload', () => {
-      // best effort. may not work all the time depending on
-      // the current websocket buffer state
-      this.portapi.bridgeAPI('ui/reload', 'POST').subscribe();
-    })
+    if (!nativeFirewallControl) {
+      window.addEventListener('beforeunload', () => {
+        // best effort. may not work all the time depending on
+        // the current websocket buffer state
+        this.portapi.bridgeAPI('ui/reload', 'POST').subscribe();
+      })
+    }
 
     this.integration.onExitRequest(() => {
       this.stateService.uiState()

@@ -187,6 +187,7 @@ export class NavigationComponent implements OnInit {
    * UI bundle.
    */
   reloadUI(_: Event) {
+    if (this.useNativePause) return;
     this.portapi.reloadUI()
       .pipe(
         tap(() => {
@@ -204,6 +205,7 @@ export class NavigationComponent implements OnInit {
    * Clear the DNS name cache.
    */
   clearDNSCache(_: Event) {
+    if (this.useNativePause) return;
     this.portapi.clearDNSCache()
       .subscribe(this.actionIndicator.httpObserver(
         'DNS Cache Cleared',
@@ -212,6 +214,7 @@ export class NavigationComponent implements OnInit {
   }
 
   cleanupHistory(_: Event) {
+    if (this.useNativePause) return;
     this.portapi.cleanupHistory()
       .subscribe(this.actionIndicator.httpObserver(
         'Network History Cleaned Up',
@@ -226,6 +229,7 @@ export class NavigationComponent implements OnInit {
    * @param event - The mouse event
    */
   downloadUpdates(event: Event) {
+    if (this.useNativePause) return;
     this.portapi.checkForUpdates()
       .subscribe(this.actionIndicator.httpObserver(
         'Downloading Updates ...',
@@ -317,6 +321,7 @@ export class NavigationComponent implements OnInit {
   }
 
   resetBroadcastState() {
+    if (this.useNativePause) return;
     this.portapi.resetBroadcastState()
       .subscribe(this.actionIndicator.httpObserver(
         'Notifications State Cleared',
