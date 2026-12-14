@@ -11,6 +11,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/safing/portmaster/base/log"
+	"github.com/safing/portmaster/service/control"
 	"github.com/safing/portmaster/service/firewall"
 	"github.com/safing/portmaster/service/mgr"
 	"github.com/safing/portmaster/service/nameserver/nsutil"
@@ -183,12 +184,20 @@ func handleRequest(ctx context.Context, w dns.ResponseWriter, request *dns.Msg) 
 	conn.Lock()
 	defer conn.Unlock()
 
+	// Erst nach der lokalen Zugriffsprüfung. Eine Pause darf den Resolver
+	// weder für fremde Anfragen öffnen noch ungeprüfte Ergebnisse in die
+	// spätere Zuordnung von Verbindungen zu Domains übernehmen.
+	paused := control.LocalPauseActive()
+
 	// Create reference for the rrCache.
 	var rrCache *resolver.RRCache
 
 	// Once we decided on the connection we might need to save it to the database,
 	// so we defer that check for now.
 	defer func() {
+		if paused {
+			return
+		}
 		// Add metadata to connection.
 		if rrCache != nil {
 			conn.DNSContext = rrCache.ToDNSRequestContext()
@@ -236,7 +245,9 @@ func handleRequest(ctx context.Context, w dns.ResponseWriter, request *dns.Msg) 
 	}()
 
 	// Check request with the privacy filter before resolving.
-	firewall.FilterConnection(ctx, conn, nil, true, false)
+	if !paused {
+		firewall.FilterConnection(ctx, conn, nil, true, false)
+	}
 
 	// Check if there is a responder from the firewall.
 	// In special cases, the firewall might want to respond the query itself.
@@ -317,6 +328,10 @@ func handleRequest(ctx context.Context, w dns.ResponseWriter, request *dns.Msg) 
 			return reply(nsutil.NxDomain("no answer found (NXDomain)"))
 		}
 
+	}
+
+	if paused {
+		return replyDuringPause(reply, rrCache, originalQuestion.Name, nonStandardQuestionFormat, control.LocalPauseActive)
 	}
 
 	// Check with firewall again after resolving and reply.

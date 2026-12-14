@@ -943,6 +943,11 @@ func issueVerdictLockFree(conn *network.Connection, pkt packet.Packet, verdict n
 // applyVerdict applies the given verdict to the packet, but at least the
 // verdict of the given connection verdict state.
 func applyVerdict(pkt packet.Packet, verdict network.Verdict, state network.VerdictState) {
+	// Auch eine vor dem Zustandswechsel begonnene Prüfung darf während
+	// der bestätigten Pause keine neue dauerhafte Sperrmarke hinterlegen.
+	if applyLocalPause(pkt, control.LocalPauseActive()) {
+		return
+	}
 	type permanentAcceptFinaler interface {
 		PermanentAcceptFinal() error
 	}
