@@ -206,18 +206,25 @@ func activateNfqueueFirewall() error {
 	iptablesLock.Lock()
 	defer iptablesLock.Unlock()
 
-	if err := activateIPTables(iptables.ProtocolIPv4, v4rules, v4once, v4chains); err != nil {
+	// On restart the oneshot guard unit may still be active while its
+	// rules are gone. Cover a rebuild of existing chains after a crash.
+	if keepBootGuard {
+		if err := activateBootGuardLocked(); err != nil {
+			return err
+		}
+	}
+	if err := activateIPTables(iptables.ProtocolIPv4, v4rules, v4once, v4chains, false); err != nil {
 		return err
 	}
 
-	if netenv.IPv6Enabled() {
-		if err := activateIPTables(iptables.ProtocolIPv6, v6rules, v6once, v6chains); err != nil {
+	if keepBootGuard || netenv.IPv6Enabled() {
+		if err := activateIPTables(iptables.ProtocolIPv6, v6rules, v6once, v6chains, false); err != nil {
 			return err
 		}
 	}
 
 	// The Portmaster rules are in place, the boot guard is not needed anymore.
-	if removeBootGuard() {
+	if !keepBootGuard && removeBootGuard() {
 		log.Infof("interception: removed the boot guard, the firewall rules are in place")
 	}
 
@@ -245,8 +252,21 @@ func activateNfqueueFirewall() error {
 // DeactivateNfqueueFirewall drops portmaster related IP tables rules.
 // Any errors encountered accumulated into a *multierror.Error.
 func DeactivateNfqueueFirewall() error {
+	return deactivateNfqueueFirewall(false)
+}
+
+func deactivateNfqueueFirewall(maintainGuard bool) error {
 	iptablesLock.Lock()
 	defer iptablesLock.Unlock()
+
+	// Only explicit recovery may release both protections. Also called
+	// during cleanup of a partially failed start.
+	if maintainGuard {
+		if err := activateBootGuardLocked(); err != nil {
+			nfq.TeardownNFCT()
+			return err // Retain the core rules if the handover failed.
+		}
+	}
 
 	// IPv4
 	var result *multierror.Error
@@ -255,15 +275,15 @@ func DeactivateNfqueueFirewall() error {
 	}
 
 	// IPv6
-	if netenv.IPv6Enabled() {
+	if keepBootGuard || netenv.IPv6Enabled() {
 		if err := deactivateIPTables(iptables.ProtocolIPv6, v6once, v6chains); err != nil {
 			result = multierror.Append(result, err)
 		}
 	}
 
-	// Also remove the boot guard, e.g. with recover-iptables when the core
-	// cannot start.
-	removeBootGuard()
+	if !maintainGuard {
+		removeBootGuard()
+	}
 
 	_ = nfq.DeleteAllMarkedConnection()
 	nfq.TeardownNFCT()
@@ -271,14 +291,32 @@ func DeactivateNfqueueFirewall() error {
 	return result.ErrorOrNil()
 }
 
-func activateIPTables(protocol iptables.Protocol, rules, once, chains []string) error {
+func activateIPTables(protocol iptables.Protocol, rules, once, chains []string, preserve bool) error {
 	tbls, err := iptables.NewWithProtocol(protocol)
 	if err != nil {
 		return err
 	}
 
+	// Repeated guard activation must never flush a live guard, even
+	// temporarily. Complete any partially installed chain in place.
+	appendRule := tbls.Append
+	if preserve {
+		appendRule = tbls.AppendUnique
+	}
 	for _, chain := range chains {
 		splittedRule := strings.Split(chain, " ")
+		if preserve {
+			exists, err := tbls.ChainExists(splittedRule[0], splittedRule[1])
+			if err != nil {
+				return err
+			}
+			if !exists {
+				if err := tbls.NewChain(splittedRule[0], splittedRule[1]); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if err = tbls.ClearChain(splittedRule[0], splittedRule[1]); err != nil {
 			return err
 		}
@@ -286,7 +324,7 @@ func activateIPTables(protocol iptables.Protocol, rules, once, chains []string) 
 
 	for _, rule := range rules {
 		splittedRule := strings.Split(rule, " ")
-		if err = tbls.Append(splittedRule[0], splittedRule[1], splittedRule[2:]...); err != nil {
+		if err = appendRule(splittedRule[0], splittedRule[1], splittedRule[2:]...); err != nil {
 			return err
 		}
 	}
@@ -326,7 +364,7 @@ func ensureJumpRulesAtTop() (reinsertedRules []string, err error) {
 		return nil, err
 	}
 
-	if netenv.IPv6Enabled() {
+	if keepBootGuard || netenv.IPv6Enabled() {
 		v6ReinsertedRules, err := reinsertDisplacedRules(iptables.ProtocolIPv6, v6once)
 		if err != nil {
 			return nil, err
@@ -474,7 +512,7 @@ func StartNfqueueInterception(packets chan<- packet.Packet) (err error) {
 		return fmt.Errorf("nfqueue(IPv4, forward): %w", err)
 	}
 
-	if netenv.IPv6Enabled() {
+	if keepBootGuard || netenv.IPv6Enabled() {
 		out6Queue, err = nfq.New(17060, true)
 		if err != nil {
 			return fmt.Errorf("nfqueue(IPv6, out): %w", err)
@@ -497,6 +535,16 @@ func StartNfqueueInterception(packets chan<- packet.Packet) (err error) {
 	module.mgr.Go("nfqueue packet handler", func(_ *mgr.WorkerCtx) error {
 		return handleInterception(packets)
 	})
+
+	if keepBootGuard {
+		// Leave the guard in place on every initialization error. A concurrent
+		// stop must not lose the guard it just installed.
+		iptablesLock.Lock()
+		if isRunning.Load() {
+			removeBootGuard()
+		}
+		iptablesLock.Unlock()
+	}
 
 	// Safety check: ensure Portmaster's iptables jump rules remain at the top of their chains.
 	// Other software may insert its own rules before them, e.g. during boot or
@@ -586,7 +634,7 @@ func StopNfqueueInterception() error {
 		fwd6Queue.Destroy()
 	}
 
-	err := DeactivateNfqueueFirewall()
+	err := deactivateNfqueueFirewall(keepBootGuard)
 	if err != nil {
 		return fmt.Errorf("interception: error while deactivating nfqueue: %w", err)
 	}

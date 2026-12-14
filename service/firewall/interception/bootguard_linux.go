@@ -2,6 +2,7 @@ package interception
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/coreos/go-iptables/iptables"
@@ -57,19 +58,35 @@ var (
 	}
 )
 
-// ActivateBootGuard sets the boot guard rules. IPv6 is skipped if the system
-// has no IPv6 support.
+// A locked-down stop must also cut existing connections. Preserve the
+// upstream allowances for loopback and address configuration.
+func init() {
+	if keepBootGuard {
+		established := func(s string) bool { return strings.Contains(s, "--ctstate ESTABLISHED,RELATED") }
+		bootGuardV4Rules = slices.DeleteFunc(bootGuardV4Rules, established)
+		bootGuardV6Rules = slices.DeleteFunc(bootGuardV6Rules, established)
+	}
+}
+
+// ActivateBootGuard sets the boot guard rules.
 func ActivateBootGuard() error {
 	iptablesLock.Lock()
 	defer iptablesLock.Unlock()
+	return activateBootGuardLocked()
+}
 
-	err := activateIPTables(iptables.ProtocolIPv4, bootGuardV4Rules, bootGuardOnce, bootGuardV4Chains)
+// The caller holds iptablesLock for the entire handover.
+func activateBootGuardLocked() error {
+	err := activateIPTables(iptables.ProtocolIPv4, bootGuardV4Rules, bootGuardOnce, bootGuardV4Chains, keepBootGuard)
 	if err != nil {
 		return fmt.Errorf("boot guard (IPv4): %w", err)
 	}
 
-	err = activateIPTables(iptables.ProtocolIPv6, bootGuardV6Rules, bootGuardOnce, bootGuardV6Chains)
+	err = activateIPTables(iptables.ProtocolIPv6, bootGuardV6Rules, bootGuardOnce, bootGuardV6Chains, keepBootGuard)
 	if err != nil {
+		if keepBootGuard {
+			return fmt.Errorf("boot guard (IPv6): %w", err)
+		}
 		log.Warningf("interception: boot guard not set for IPv6: %s", err)
 	}
 	return nil
